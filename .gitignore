@@ -1,0 +1,9 @@
+node_modules
+dist
+coverage
+*.local
+src-tauri/target
+src-tauri/gen
+usbkey-data
+*.log
+.vite

@@ -1,0 +1,256 @@
+# USB KEY — Identity Vault (PROJECT USB KEY)
+
+A cross-platform, portable **secure website identity vault** built with **Rust + Tauri 2** and
+**React + TypeScript + Tailwind CSS**. This repository contains the complete **Add Website**
+feature plus the Vault, credential, browser-profile, session and registry systems it integrates
+with.
+
+> **Project provenance (important):** `E:\DATA` was empty and no pre-existing USB KEY codebase
+> existed anywhere on the machine when this work started. The project was therefore created from
+> scratch on a fresh Tauri 2 + React foundation that implements the brief's architecture,
+> conventions and security requirements. Nothing from a prior codebase was available to preserve
+> or rewrite. See `docs/superpowers/specs/2026-12-26-add-website-design.md`.
+
+![Add Website preview](docs/screenshots/04-add-filled-account-auth-dark.png)
+
+## What is implemented
+
+### Add Website page (EN/TH, dark/light, edit mode)
+- **Website information** — URL inspection (auto-suggested name, category, favicon based on a
+  built-in directory; explicitly labelled as suggestions, not identity proof), canonical origin
+  display, editable domain that rewrites the URL, manual editing, icon URL (HTTPS only), optional
+  description with counter, duplicate detection, per-field errors shown on blur and submit.
+- **Account configuration** — display name, username/email label, optional description, account
+  colour + icon pickers, four authentication methods with dedicated panels:
+  - *Browser session* — dedicated Chromium-based browser profile, encrypted archive in the Vault;
+  - *Credential manager* — write-only password field with strength meter; encryption only while
+    unlocked; Vault unlock CTA when locked;
+  - *Passkey / WebAuthn* — honest compatibility explanation; no key material touched;
+  - *Manual* — no secret stored.
+- **Session settings** — auto-open, save profile in Vault, re-auth reminder, live read-only
+  session availability, last authentication, profile association, and a clear disclaimer that
+  local profile persistence ≠ remote provider session validity.
+- **Security settings** — require Vault unlock, require auth before autofill, HTTPS enforcement
+  (on by default), disable credential autofill, clear temporary workspace on exit, domain
+  allowlist chip editor with entry validation and limits.
+- **Live preview rail** — icon/name (or placeholder), normalized URL, domain, category, selected
+  account, authentication method, security badges, security posture checklist, Vault status card;
+  always derived from actual form state.
+- **States** — initial empty, inspecting, recognized, not recognized, invalid URL/scheme,
+  HTTPS-required, duplicate, credential required, Vault locked/uninitialized, USB disconnected,
+  saving, success card (View in Registry / Launch now / Add another), failure callout with retry,
+  recovery guidance, edit mode with locked URL/domain/auth-type and optional password replace.
+- Full **Thai / English** localization, **dark-first** graphite/blue UI with a complete **light**
+  theme, keyboard-friendly controls, ARIA wiring, focus rings and reduced-motion support.
+
+### Integrated pages (all backed by real commands, no mock data)
+- **Overview** — status strip, quick launch (auto-open sites), attention items (locked/not-set-up
+  Vault, disconnected USB, unavailable browser, unavailable profiles), recent websites.
+- **Website Registry** — search, category filter, status/auth/category badges, Launch,
+  Sign in / re-auth, Save profile while pending, Edit, Delete with confirmation dialog.
+- **Sessions** — per-account availability, last authenticated, last checked, profile id,
+  provider-expiry-unknown disclosure, launch, re-authenticate, save profile, mark unavailable,
+  and **Copy password** for Credential Manager accounts (re-authentication dialog showing the
+  exact target origin; clipboard-only hand-off, never auto-fill or auto-submit).
+- **Vault** — create master password, unlock, lock, emergency lock, clear temporary workspaces,
+  crypto parameters, explicit protected/not-protected notes.
+- **Security** — aggregate security posture per website, browser availability, threat-model and
+  limitations list.
+
+### Backend (Rust / Tauri 2)
+- **Commands** (25): `inspect_website_url`, `validate_website`, `create_website`, `update_website`,
+  `delete_website`, `get_website`, `list_websites`, `create_account`, `update_account`,
+  `remove_account`, `get_session_status`, `mark_session_unavailable`, `launch_website`,
+  `begin_website_authentication`, `save_authenticated_profile`, `vault_status`,
+  `vault_initialize`, `vault_unlock`, `vault_lock`, `emergency_lock`, `usb_status`, `browser_info`,
+  `app_status`, `copy_credential_to_clipboard`, `clear_temporary_workspaces`.
+- **Modules**: `domain_validator`, `website_validator`, `website_registry`, `account_manager`,
+  `credential_manager`, `authentication_manager`, `session_store`, `browser`,
+  `vault_integration`, `usb`, `state`, `db`, `commands`, `models`, `error`.
+- **Persistence**: SQLx + SQLite (`migrations/0001_init.sql`) with foreign keys, CHECK/UNIQUE
+  constraints, indexes and transactional writes; WAL + `synchronous=FULL`.
+- **Cryptography**: Argon2id (19 MiB, t=2, p=1 production; per-install random salt) + AES-256-GCM
+  with per-record random 96-bit nonces and AAD binding ciphertext to website + account + domain.
+- **Vault lifecycle**: in-memory zeroizing key; lock, emergency lock, USB disconnect, and exit
+  wipe pending auth + workspaces; a 2-second USB volume monitor locks everything when the drive
+  disappears.
+- **Dedicated browser**: launches Edge/Chrome/Brave/Chromium with `--user-data-dir=<workspace>`
+  and `--app=<url>`, or returns an explicit `browser_unavailable` error. Workspaces live under
+  the OS temp directory (`<temp>/usbkey-workspaces/<account-id>/`), never on the USB volume.
+  Each launched browser PID is tracked; locks/emergency lock/USB disconnect terminate those
+  processes (`taskkill /T /F` on Windows, `kill -TERM` elsewhere), retry workspace removal and
+  return `wipe_failed` rather than claiming success. Saving while a Chromium root lock marker is
+  present returns `profile_in_use`. Profiles are archived (caches/locks skipped), encrypted into
+  `vault_blobs`, restored on launch, and swept at startup/lock/exit default. Corrupted profiles
+  fail closed with `recovery_required` and are cleanly discarded during re-authentication.
+- **Credential hand-off**: exact-origin check + HTTPS-only + mandatory master-password
+  re-authentication by default + explicit clipboard copy; the copied secret is forgotten/cleared
+  on lock, emergency lock, USB disconnect and exit, and auto-clears after 30 s if unchanged.
+  Never returns plaintext to the frontend, never auto-submits.
+- **Lifecycle hardening**: USB-absence guards on mutating commands and Vault unlock/initialize;
+  edit mode applies website + settings + account + credential in one transaction; DB triggers
+  enforce domain locking and last-account protection; startup reconciles stale pending sessions
+  and sweeps temp workspaces.
+
+## Repository layout
+
+Workspace paths: decrypted browser workspaces are created under the OS temp directory
+(`%TEMP%\usbkey-workspaces\<account-id>` on Windows), never on the USB volume. The portable
+Vault database lives in the data directory (`usbkey-data\vault.db` beside the executable).
+
+```
+E:\DATA
+├─ src/                              React + TypeScript frontend
+│  ├─ App.tsx                        Shell: sidebar, top bar, status, emergency lock, routing
+│  ├─ main.tsx                       Entry (loads dev-only preview bridge in DEV without Tauri)
+│  ├─ styles.css                     Design tokens (dark/light) + base styles
+│  ├─ i18n/                          EN/TH catalogs + provider + tests
+│  ├─ lib/                           types, api wrappers, validation, errors, format, routes
+│  ├─ state/AppContext.tsx           Status/websites/toast/unlock/launch providers + events
+│  ├─ components/ui.tsx              Button, Field, inputs, Switch, Badge, Callout, Modal, Avatar
+│  ├─ features/add-website/          Add Website page, sections, live preview, tests
+│  ├─ features/dashboard|registry|sessions|vault|security/
+│  ├─ dev/previewBridge.ts           DEV-only browser visual harness (excluded from prod build)
+│  └─ test/                          Vitest setup, fixtures, provider helper
+├─ src-tauri/
+│  ├─ Cargo.toml, build.rs, tauri.conf.json, capabilities/default.json, icons/
+│  ├─ migrations/0001_init.sql
+│  └─ src/                           Rust modules + `feature_tests.rs` + `test_support.rs`
+├─ docs/
+│  ├─ SECURITY.md                    Threat model, crypto details, limitations
+│  ├─ BUILD_INSTRUCTIONS.md          Prerequisites, commands, env vars
+│  ├─ VISUAL_REVIEW.md               Screenshot index + findings fixed
+│  ├─ screenshots/                   17 captured UI states (incl. real Tauri app launch)
+│  └─ superpowers/specs|plans/       Design doc + implementation plan
+├─ PRODUCT.md, DESIGN.md             Product context + design direction
+├─ scripts/
+│  ├─ gen-icons.mjs                 Deterministic brand icon generator
+│  └─ usbkey-autostart/             Optional Windows Startup watcher (auto-launch on USB insert)
+└─ package.json, vite.config.ts, tsconfig.json, tailwind.config.js, eslint.config.js
+```
+
+## Quick start
+
+```powershell
+npm install
+npm run tauri dev          # full desktop app
+npm test                   # Vitest (frontend)
+cd src-tauri; cargo test   # Rust unit + feature tests
+```
+
+Full prerequisites, cross-platform notes and build commands: [`docs/BUILD_INSTRUCTIONS.md`](docs/BUILD_INSTRUCTIONS.md).
+
+Environment overrides: `USBKEY_DATA_DIR`, `USBKEY_BROWSER_PATH`, `USBKEY_USB_ROOT`.
+Default data dir: `usbkey-data` next to the executable (portable) or OS app-data dir.
+
+### Auto-launch on USB insertion (optional, Windows personal use)
+
+Windows blocks AutoRun from executing programs on removable drives, so the app does not start
+by itself when the key is plugged in. For your own PC, [`scripts/usbkey-autostart/`](scripts/usbkey-autostart/README.md)
+contains a small hidden Startup watcher that starts `<drive>\USBKEY\usb-key.exe` when the key
+appears (and does nothing while it is already running). Install/uninstall for the current user:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "E:\DATA\scripts\usbkey-autostart\install-autostart.ps1"
+powershell -NoProfile -ExecutionPolicy Bypass -File "E:\DATA\scripts\usbkey-autostart\uninstall-autostart.ps1"
+```
+
+It lives in `%LOCALAPPDATA%\USBKEY` + the Startup folder, needs no admin rights, and logs to
+`%LOCALAPPDATA%\USBKEY\watcher.log`. It is a personal convenience only, not part of the app.
+The release build is already copied to `E:\USBKEY\usb-key.exe`; its data lives in
+`E:\USBKEY\usbkey-data` (created on first launch). Run the install command above once if you want
+plug-in auto-launch on this PC.
+
+## Security summary (details in `docs/SECURITY.md`)
+
+- Argon2id-derived 32-byte key (memory-only, zeroized) → AES-256-GCM per-record encryption with
+  nonce + AAD: `usbkey:v1:credential:{website}:{account}:{domain}` and
+  `usbkey:v1:profile:{website}:{account}:{domain}`.
+- HTTPS enforced by default; `javascript:`, `data:`, `file:`, `ftp:`… rejected; URL credentials,
+  IP literals, local hosts, invalid TLDs rejected; IDNs normalized to punycode; mixed
+  Latin+Cyrillic/Greek homograph domains rejected; allowlists use exact hosts or strict
+  `*.suffix` label-boundary wildcards; `example.com.evil.test` never matches `example.com`.
+- Secrets are never returned by any IPC command; write-only inputs have redacted `Debug`;
+  credential hand-off only via re-authenticated clipboard copy on the exact registered origin.
+- No MFA bypass, no cookie extraction from external browsers, no passkey export, no fabricated
+  session expiry timestamps, no fake success responses.
+- Database constraints + transactions; rollback verified when the Vault is locked; plaintext
+  secret/cookie scans of `vault.db`/`-wal` in tests.
+
+### Known limitations (full list in `docs/SECURITY.md` §9)
+1. Metadata (site names, URLs, account labels, settings, timestamps) is plaintext SQLite.
+2. Provider session validity is unknown; a saved profile may still require sign-in elsewhere.
+3. Passkeys stay in the OS/hardware authenticator; USB KEY doesn't implement WebAuthn itself.
+4. Dedicated browser is an external Chromium browser with a private `--user-data-dir`.
+5. Workspace profile files are plaintext in the OS temp directory while the browser is open;
+   startup/lock/emergency/USB-disconnect clean them up (a crash is swept on next launch).
+6. Credential hand-off is clipboard-only (no in-browser autofill extension); the clipboard is
+   cleared after 30 s if unchanged and on lock/disconnect/exit. The exact-origin check uses a
+   caller-supplied origin — it is not observed from an open browser tab.
+7. Homograph detection is script-mix based (Latin × Cyrillic/Greek/Cherokee), not the full
+   Unicode confusables table; same-script lookalikes are not detected.
+8. The domain allowlist/redirect validator is a stored backend policy API; the external
+   dedicated browser performs its own redirect handling, so the allowlist is not a runtime
+   navigation blocker inside that browser.
+9. No TPM/Secure-Enclave binding, memory locking, in-app attempt rate limiting, cloud sync, or
+   backup. Account username uniqueness is ASCII case-insensitive only; `list_websites` is N+1
+   local queries.
+10. Linux/macOS USB monitoring requires `USBKEY_USB_ROOT`; Windows monitors non-system drive
+    letters but cannot detect a swapped volume reusing the same letter. Installed builds on the
+    fixed system drive are not USB-monitored (`monitored=false`).
+11. `src/dev/previewBridge.ts` is a dev-only visual harness, excluded from production builds.
+
+## Tests
+
+- **Rust** (`cargo test --lib`): domain/URL normalization, HTTPS, IDN, homograph (including
+  Cherokee mix), allowlist/redirect/open-redirect matrix and HTTPS downgrade refusal;
+  draft/account validation incl. unsafe bidi text & third-party icon host rejection; registry
+  CRUD, duplicates (IDN case), domain lock, cascade delete, **single-transaction website+account
+  edit rollback**, forced mid-transaction trigger failures rolling back every table, last-account
+  DB trigger; account lifecycle & credential replacement; Vault KDF/encryption round-trips, AAD
+  binding, tamper detection, lock lifecycle, tampered KDF-cost rejection; credential isolation,
+  exact-origin/re-auth/autofill/HTTP-origin/disable/clipboard behavior, clipboard clear on lock
+  and 1 s auto-clear timer; session metadata; browser profile seal/restore/skip-caches/lock-marker
+  refusal/tamper/recovery; archive traversal, case-fold & Windows device-name rejection; USB
+  disconnect/emergency lock/browser termination/workspace cleanup, startup sweep & pending reset;
+  browser unavailable/launch failure paths; multi-instance restart persistence staying locked;
+  secret redaction in Debug; DB/WAL plaintext scans.
+- **Frontend** (Vitest + Testing Library): validation helpers, i18n catalog parity and
+  interpolation, Add Website interaction suite (empty, inspect recognized/unknown/invalid,
+  required errors, credential/passkey flows, allowlist, HTTPS toggle, full save payload,
+  duplicate mapping, locked-Vault unlock flow, edit mode single-transaction payload, session
+  metadata display), VaultForm setup/unlock, Registry launch/delete/search/save-profile/empty
+  states/unlock-dialog prompt, Sessions (error+retry, copy-password re-auth dialog success and
+  error paths, pending save, mark unavailable), and App shell (no premature "Connected" status,
+  navigation, language/theme toggles, emergency-lock confirmation, skip link).
+
+## Visual review
+
+See [`docs/VISUAL_REVIEW.md`](docs/VISUAL_REVIEW.md) and `docs/screenshots/` (17 captures:
+dark/light, EN/TH, empty/filled/duplicate/success, overview/registry/sessions/vault/security,
+unlock dialog, narrow 1120 px layout, and the real built Tauri app's first-run window).
+
+## Verification results (executed 2026-12-26 on Windows)
+
+| Check | Command | Observed result |
+|---|---|---|
+| Rust formatting | `cargo fmt --check` (in `src-tauri`) | Passed (exit 0) after `cargo fmt` |
+| Rust tests | `cargo test --lib` | **79 passed, 0 failed** |
+| Rust lint | `cargo clippy --all-targets -- -D warnings` | Passed (0 warnings/errors) |
+| TypeScript | `npm run typecheck` | Passed (no errors) |
+| Frontend lint | `npm run lint` | 0 errors, 12 `react-refresh/only-export-components` warnings |
+| Frontend tests | `npm test` | **7 files, 57 tests passed** |
+| Production frontend build | `npm run build` | Succeeded (`dist/`; dev preview bridge absent from bundle) |
+| Tauri debug build | `npx tauri build --debug --no-bundle` | Succeeded in 10m18s: `src-tauri/target/debug/usb-key.exe` (17.7 MB, embedded production frontend + icons) |
+| Tauri **release** build | `npm run tauri build -- --no-bundle` | Succeeded in 19m46s: `src-tauri/target/release/usb-key.exe` (13.03 MB, optimized, no console) |
+| Real-app smoke launch (debug + release) | started debug exe with temp `USBKEY_DATA_DIR`; launched release exe from `E:\USBKEY\usb-key.exe` with its default portable data dir | Processes stayed alive, window "USB KEY — Identity Vault" rendered the production UI, Google Chrome auto-detected, `vault.db` (+WAL/SHM) created, zero stderr; screenshot 17 |
+| Portable layout on USB | copied release exe to `E:\USBKEY\usb-key.exe` | Launch created `E:\USBKEY\usbkey-data\vault.db` beside the exe; test data cleaned afterwards, exe kept |
+| Auto-launch watcher (optional helper) | `usbkey-watcher.ps1 -DryRun` against `E:\USBKEY\usb-key.exe` | Detected the USB key exe on drive E: and logged "would launch" (not installed into Startup automatically) |
+
+Not run here: full installer packaging (`npm run tauri build` without `--no-bundle`, i.e. NSIS/MSI),
+code signing/notarization, and the GitHub Actions matrix in `.github/workflows/ci.yml` (no remote
+runner executed from this machine).
+
+Test totals: **136 automated tests** (79 Rust + 57 frontend). Browser-driven visual passes used
+`docs/VISUAL_REVIEW.md`'s Playwright sessions against the dev server; they are UX evidence, not a
+substitute for the automated suites above.

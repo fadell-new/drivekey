@@ -1,0 +1,36 @@
+[package]
+name = "usb-key"
+version = "0.1.0"
+description = "USB KEY Identity Vault"
+authors = ["USB KEY"]
+edition = "2021"
+
+[lib]
+name = "usb_key_lib"
+# Desktop targets (Windows/macOS/Linux) link the binary against this rlib. Mobile crate types
+# (cdylib/staticlib) are intentionally omitted: they were not needed here and made every debug
+# link produce huge artifacts.
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync", "time", "macros", "rt-multi-thread", "fs"] }
+thiserror = "2"
+aes-gcm = "0.10"
+argon2 = { version = "0.5", features = ["std"] }
+rand = "0.8"
+zeroize = { version = "1.8", features = ["derive"] }
+url = "2"
+idna = "1"
+uuid = { version = "1", features = ["v4"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+arboard = { version = "3", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt", "macros", "test-util"] }
