@@ -214,6 +214,91 @@ pub fn prepare_firefox_profile(user_data_dir: &Path) -> Result<(), String> {
         .map_err(|_| "The Firefox profile preferences could not be written.".to_string())
 }
 
+/// Pick a direct child process of `parent_pid` with the expected executable name. Firefox on
+/// Windows launches through a short-lived launcher stub that spawns the real browser process as a
+/// child; tracking the stub PID would make lock/wipe termination fail.
+#[cfg(any(target_os = "windows", test))]
+fn select_direct_child_pid(
+    entries: &[(u32, u32, &str)],
+    parent_pid: u32,
+    exe_name: &str,
+) -> Option<u32> {
+    entries.iter().find_map(|(pid, ppid, name)| {
+        (*ppid == parent_pid && *pid != parent_pid && name.eq_ignore_ascii_case(exe_name))
+            .then_some(*pid)
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn snapshot_processes() -> Vec<(u32, u32, String)> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let mut out = Vec::new();
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return out;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut ok = Process32FirstW(snapshot, &mut entry);
+        while ok != 0 {
+            let len = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+            out.push((entry.th32ProcessID, entry.th32ParentProcessID, name));
+            ok = Process32NextW(snapshot, &mut entry);
+        }
+        CloseHandle(snapshot);
+    }
+    out
+}
+
+#[cfg(target_os = "windows")]
+fn current_firefox_child_pid(stub_pid: u32) -> Option<u32> {
+    let snapshot = snapshot_processes();
+    let entries: Vec<(u32, u32, &str)> = snapshot
+        .iter()
+        .map(|(pid, ppid, name)| (*pid, *ppid, name.as_str()))
+        .collect();
+    select_direct_child_pid(&entries, stub_pid, "firefox.exe")
+}
+
+/// Resolve the real main Firefox process created by its launcher stub. Bounded poll: returns as
+/// soon as the child appears or the stub exits; falls back to the stub PID if the launcher
+/// topology is unavailable (for example, if Firefox is configured without the launcher process).
+#[cfg(target_os = "windows")]
+fn resolve_firefox_main_pid(child: &mut std::process::Child) -> u32 {
+    use std::time::{Duration, Instant};
+
+    let stub_pid = child.id();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Some(pid) = current_firefox_child_pid(stub_pid) {
+            return pid;
+        }
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return current_firefox_child_pid(stub_pid).unwrap_or(stub_pid);
+        }
+        if Instant::now() >= deadline {
+            return stub_pid;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn resolve_firefox_main_pid(child: &mut std::process::Child) -> u32 {
+    child.id()
+}
+
 impl BrowserLauncher for SystemBrowserLauncher {
     fn detect(&self) -> BrowserInfo {
         match detect_browser() {
@@ -258,10 +343,14 @@ impl BrowserLauncher for SystemBrowserLauncher {
             const DETACHED_PROCESS: u32 = 0x0000_0008;
             cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS);
         }
-        let child = cmd
+        let mut child = cmd
             .spawn()
             .map_err(|_| format!("{} could not be started.", browser.name))?;
-        Ok(child.id())
+        let pid = match browser.kind {
+            BrowserKind::Firefox => resolve_firefox_main_pid(&mut child),
+            BrowserKind::Chromium => child.id(),
+        };
+        Ok(pid)
     }
 
     fn terminate(&self, pid: u32) {
@@ -299,6 +388,26 @@ impl BrowserLauncher for SystemBrowserLauncher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_firefox_child_pid_is_selected_for_stub() {
+        let entries = [
+            (100u32, 50u32, "firefox.exe"),
+            (150, 100, "crashreporter.exe"),
+            (300, 200, "firefox.exe"),
+            (200, 100, "FIREFOX.EXE"),
+        ];
+        assert_eq!(
+            select_direct_child_pid(&entries, 100, "firefox.exe"),
+            Some(200)
+        );
+        assert_eq!(select_direct_child_pid(&entries, 999, "firefox.exe"), None);
+        let unrelated = [(10, 5, "firefox.exe"), (200, 100, "msedge.exe")];
+        assert_eq!(
+            select_direct_child_pid(&unrelated, 100, "firefox.exe"),
+            None
+        );
+    }
 
     #[test]
     fn firefox_launch_args_use_explicit_profile_and_no_remote() {
@@ -449,6 +558,55 @@ mod tests {
         let info = SystemBrowserLauncher.detect();
         if info.available {
             assert!(info.name.is_some());
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn pid_is_running(pid: u32) -> bool {
+        let filter = format!("PID eq {pid}");
+        let output = Command::new("tasklist")
+            .args(["/FI", &filter, "/NH", "/FO", "CSV"])
+            .output();
+        match output {
+            Ok(out) => String::from_utf8_lossy(&out.stdout).lines().any(|line| {
+                line.starts_with("\"firefox.exe\",") && line.contains(&format!(",\"{pid}\","))
+            }),
+            Err(_) => false,
+        }
+    }
+
+    #[test]
+    #[ignore = "manual Windows smoke test: requires USBKEY_BROWSER_PATH pointing to a real Firefox executable"]
+    fn real_firefox_launch_tracks_live_browser_pid_and_terminates_tree() {
+        #[cfg(target_os = "windows")]
+        {
+            let firefox = std::env::var_os("USBKEY_BROWSER_PATH")
+                .expect("set USBKEY_BROWSER_PATH to the real firefox.exe");
+            assert!(
+                Path::new(&firefox).is_file(),
+                "USBKEY_BROWSER_PATH is not a file"
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let launcher = SystemBrowserLauncher;
+            let pid = launcher
+                .launch("http://127.0.0.1:9/", dir.path())
+                .expect("real Firefox launch");
+            // Firefox's launcher stub exits after roughly 2.5 s; the tracked PID must still be
+            // the live browser process after that.
+            std::thread::sleep(std::time::Duration::from_secs(4));
+            assert!(
+                pid_is_running(pid),
+                "returned PID {pid} is not the live Firefox browser process"
+            );
+            launcher.terminate(pid);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+            while pid_is_running(pid) && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            assert!(
+                !pid_is_running(pid),
+                "terminate did not stop Firefox PID {pid}"
+            );
         }
     }
 }
