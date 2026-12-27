@@ -1,14 +1,50 @@
-//! Dedicated browser launcher: starts a Chromium-based browser with a per-account
-//! `--user-data-dir` workspace so the website session lives in its own profile, never in the
+//! Dedicated browser launcher: prefers the bundled portable Firefox runtime next to the
+//! executable (or `USBKEY_BROWSER_PATH` when set), falling back to an installed Chromium-based
+//! browser. Each account gets a per-profile workspace so the website session never lives in the
 //! user's everyday browser. No cookies are extracted from other browsers.
 
 use crate::models::BrowserInfo;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowserKind {
+    Chromium,
+    Firefox,
+}
+
+#[derive(Debug, Clone)]
+struct DetectedBrowser {
+    kind: BrowserKind,
+    name: String,
+    path: PathBuf,
+}
+
+/// Preferences written into every Firefox workspace before launch. `user.js` is re-applied by
+/// Firefox on every start, so restored profiles pick up the app-controlled prefs. Session restore
+/// plus HTTPS sessionstore data keeps session-only login cookies in the encrypted profile.
+pub const FIREFOX_USER_JS: &str = r#"// Managed by USB KEY. Overwritten on every launch.
+user_pref("app.update.auto", false);
+user_pref("app.update.enabled", false);
+user_pref("app.shield.optoutstudies.enabled", false);
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("browser.startup.page", 3);
+user_pref("browser.sessionstore.privacy_level", 1);
+user_pref("browser.sessionstore.privacy_level_deferred", 1);
+user_pref("browser.sessionstore.resume_from_crash", true);
+user_pref("browser.tabs.warnOnClose", false);
+user_pref("browser.warnOnQuit", false);
+user_pref("datareporting.healthreport.uploadEnabled", false);
+user_pref("datareporting.policy.dataSubmissionEnabled", false);
+user_pref("signon.rememberSignons", false);
+user_pref("toolkit.telemetry.enabled", false);
+"#;
+
 pub trait BrowserLauncher: Send + Sync {
     fn detect(&self) -> BrowserInfo;
-    /// Launch `url` in an app window using `user_data_dir` as the dedicated profile.
+    /// Launch `url` using `user_data_dir` as the dedicated profile.
     /// Returns the spawned process id. Must return an explicit error when unavailable.
     fn launch(&self, url: &str, user_data_dir: &Path) -> Result<u32, String>;
     /// Best-effort termination of a dedicated browser process previously returned by `launch`.
@@ -17,10 +53,82 @@ pub trait BrowserLauncher: Send + Sync {
 
 pub struct SystemBrowserLauncher;
 
-fn candidate_paths() -> Vec<PathBuf> {
-    if let Some(override_path) = std::env::var_os("USBKEY_BROWSER_PATH") {
-        return vec![PathBuf::from(override_path)];
+/// Classify which launch/profile rules apply to a detected browser. The dedicated-browser DTO
+/// keeps `name` and `path`; the browser kind is derived from those fields so test fakes and real
+/// detections use the same rule.
+pub fn browser_kind_for(info: &BrowserInfo) -> BrowserKind {
+    let combined = format!(
+        "{} {}",
+        info.name.as_deref().unwrap_or_default(),
+        info.path.as_deref().unwrap_or_default()
+    )
+    .to_ascii_lowercase();
+    if combined.contains("firefox") {
+        BrowserKind::Firefox
+    } else {
+        BrowserKind::Chromium
     }
+}
+
+fn classify_browser(path: &Path) -> (String, BrowserKind) {
+    let file = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if file.contains("firefox") {
+        ("Firefox Portable".to_string(), BrowserKind::Firefox)
+    } else if file.contains("msedge") || file.contains("microsoft-edge") {
+        ("Microsoft Edge".to_string(), BrowserKind::Chromium)
+    } else if file.contains("brave") {
+        ("Brave".to_string(), BrowserKind::Chromium)
+    } else if file.contains("chromium") {
+        ("Chromium".to_string(), BrowserKind::Chromium)
+    } else if file.contains("chrome") {
+        ("Google Chrome".to_string(), BrowserKind::Chromium)
+    } else {
+        ("Dedicated browser".to_string(), BrowserKind::Chromium)
+    }
+}
+
+fn detected_browser(path: PathBuf) -> DetectedBrowser {
+    let (name, kind) = classify_browser(&path);
+    DetectedBrowser { kind, name, path }
+}
+
+/// Choose the dedicated browser. An explicit `USBKEY_BROWSER_PATH` is authoritative even when it
+/// points at a missing file (no silent fallback); otherwise bundled Firefox wins over Chromium.
+fn select_browser(
+    override_path: Option<&Path>,
+    bundled_firefox: Option<&Path>,
+    system_candidates: &[PathBuf],
+) -> Option<DetectedBrowser> {
+    if let Some(path) = override_path {
+        return path.is_file().then(|| detected_browser(path.to_path_buf()));
+    }
+    if let Some(path) = bundled_firefox.filter(|p| p.is_file()) {
+        return Some(DetectedBrowser {
+            kind: BrowserKind::Firefox,
+            name: "Firefox Portable".to_string(),
+            path: path.to_path_buf(),
+        });
+    }
+    system_candidates
+        .iter()
+        .find(|p| p.is_file())
+        .map(|p| detected_browser(p.clone()))
+}
+
+fn bundled_firefox_near_current_exe() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(
+        exe.parent()?
+            .join("browsers")
+            .join("firefox")
+            .join("firefox.exe"),
+    )
+}
+
+fn system_browser_candidates() -> Vec<PathBuf> {
     let mut out = Vec::new();
     #[cfg(target_os = "windows")]
     {
@@ -68,33 +176,15 @@ fn candidate_paths() -> Vec<PathBuf> {
     out
 }
 
-fn friendly_name(path: &Path) -> String {
-    let file = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    if file.contains("msedge") || file.contains("microsoft-edge") {
-        "Microsoft Edge".to_string()
-    } else if file.contains("brave") {
-        "Brave".to_string()
-    } else if file.contains("chromium") {
-        "Chromium".to_string()
-    } else if file.contains("chrome") {
-        "Google Chrome".to_string()
-    } else {
-        "Dedicated browser".to_string()
-    }
+fn detect_browser() -> Option<DetectedBrowser> {
+    let override_path = std::env::var_os("USBKEY_BROWSER_PATH").map(PathBuf::from);
+    let bundled = bundled_firefox_near_current_exe();
+    let system = system_browser_candidates();
+    select_browser(override_path.as_deref(), bundled.as_deref(), &system)
 }
 
-pub fn find_browser() -> Option<(String, PathBuf)> {
-    candidate_paths()
-        .into_iter()
-        .find(|p| p.is_file())
-        .map(|p| (friendly_name(&p), p))
-}
-
-/// Arguments passed to the dedicated browser. Pure function so it can be unit-tested without
-/// spawning any process.
+/// Arguments passed to a Chromium-based dedicated browser. Pure function so it can be unit-tested
+/// without spawning any process.
 pub fn launch_args(url: &str, user_data_dir: &Path) -> Vec<String> {
     vec![
         format!("--user-data-dir={}", user_data_dir.display()),
@@ -105,13 +195,32 @@ pub fn launch_args(url: &str, user_data_dir: &Path) -> Vec<String> {
     ]
 }
 
+/// Arguments passed to the bundled Firefox Portable runtime. The per-account profile directory is
+/// explicit and `-no-remote` keeps this instance isolated from any everyday Firefox windows.
+pub fn firefox_launch_args(url: &str, user_data_dir: &Path) -> Vec<String> {
+    vec![
+        "-profile".to_string(),
+        user_data_dir.to_string_lossy().into_owned(),
+        "-no-remote".to_string(),
+        url.to_string(),
+    ]
+}
+
+/// Create the workspace and write app-controlled Firefox preferences before every launch.
+pub fn prepare_firefox_profile(user_data_dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(user_data_dir)
+        .map_err(|_| "The dedicated browser workspace could not be created.".to_string())?;
+    std::fs::write(user_data_dir.join("user.js"), FIREFOX_USER_JS)
+        .map_err(|_| "The Firefox profile preferences could not be written.".to_string())
+}
+
 impl BrowserLauncher for SystemBrowserLauncher {
     fn detect(&self) -> BrowserInfo {
-        match find_browser() {
-            Some((name, path)) => BrowserInfo {
+        match detect_browser() {
+            Some(browser) => BrowserInfo {
                 available: true,
-                name: Some(name),
-                path: Some(path.to_string_lossy().to_string()),
+                name: Some(browser.name),
+                path: Some(browser.path.to_string_lossy().to_string()),
             },
             None => BrowserInfo {
                 available: false,
@@ -125,13 +234,20 @@ impl BrowserLauncher for SystemBrowserLauncher {
         if !(url.starts_with("https://") || url.starts_with("http://")) {
             return Err("Refusing to launch a non-web address.".to_string());
         }
-        let (name, path) = find_browser().ok_or_else(|| {
-            "No Chromium-based browser (Edge, Chrome, Brave or Chromium) was found. Install one or set USBKEY_BROWSER_PATH.".to_string()
+        let browser = detect_browser().ok_or_else(|| {
+            "No dedicated browser was found. Set up Firefox Portable next to usb-key.exe, install Edge/Chrome/Brave/Chromium, or set USBKEY_BROWSER_PATH.".to_string()
         })?;
         std::fs::create_dir_all(user_data_dir)
             .map_err(|_| "The dedicated browser workspace could not be created.".to_string())?;
-        let mut cmd = Command::new(&path);
-        cmd.args(launch_args(url, user_data_dir))
+        let args = match browser.kind {
+            BrowserKind::Firefox => {
+                prepare_firefox_profile(user_data_dir)?;
+                firefox_launch_args(url, user_data_dir)
+            }
+            BrowserKind::Chromium => launch_args(url, user_data_dir),
+        };
+        let mut cmd = Command::new(&browser.path);
+        cmd.args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -144,7 +260,7 @@ impl BrowserLauncher for SystemBrowserLauncher {
         }
         let child = cmd
             .spawn()
-            .map_err(|_| format!("{name} could not be started."))?;
+            .map_err(|_| format!("{} could not be started.", browser.name))?;
         Ok(child.id())
     }
 
@@ -183,6 +299,119 @@ impl BrowserLauncher for SystemBrowserLauncher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn firefox_launch_args_use_explicit_profile_and_no_remote() {
+        let dir = Path::new(r"C:\Temp\usbkey-workspaces\acct-1");
+        let args = firefox_launch_args("https://chatgpt.com/", dir);
+        assert_eq!(
+            args,
+            vec![
+                "-profile".to_string(),
+                r"C:\Temp\usbkey-workspaces\acct-1".to_string(),
+                "-no-remote".to_string(),
+                "https://chatgpt.com/".to_string(),
+            ]
+        );
+        let joined = args.join(" ").to_ascii_lowercase();
+        for forbidden in [
+            "--user-data-dir",
+            "--app",
+            "--private-window",
+            "remote-debugging",
+            "password",
+        ] {
+            assert!(!joined.contains(forbidden), "forbidden arg {forbidden}");
+        }
+    }
+
+    #[test]
+    fn browser_kind_detection_classifies_firefox_and_chromium() {
+        let info = |name: &str, path: &str| BrowserInfo {
+            available: true,
+            name: Some(name.to_string()),
+            path: Some(path.to_string()),
+        };
+        assert_eq!(
+            browser_kind_for(&info("Firefox Portable", r"C:\x\firefox.exe")),
+            BrowserKind::Firefox
+        );
+        assert_eq!(
+            browser_kind_for(&info("Fake Firefox", "fake-browser")),
+            BrowserKind::Firefox
+        );
+        assert_eq!(
+            browser_kind_for(&info("Fake Edge", "fake-browser")),
+            BrowserKind::Chromium
+        );
+        assert_eq!(
+            browser_kind_for(&info("Google Chrome", r"C:\x\chrome.exe")),
+            BrowserKind::Chromium
+        );
+        assert_eq!(
+            browser_kind_for(&BrowserInfo {
+                available: false,
+                name: None,
+                path: None,
+            }),
+            BrowserKind::Chromium
+        );
+    }
+
+    #[test]
+    fn browser_selection_prefers_override_then_bundled_then_system() {
+        let dir = tempfile::tempdir().unwrap();
+        let edge = dir.path().join("msedge.exe");
+        let firefox = dir.path().join("firefox.exe");
+        let chromium = dir.path().join("chromium.exe");
+        std::fs::write(&edge, b"").unwrap();
+        std::fs::write(&firefox, b"").unwrap();
+        std::fs::write(&chromium, b"").unwrap();
+
+        let chosen =
+            select_browser(Some(&chromium), Some(&firefox), std::slice::from_ref(&edge)).unwrap();
+        assert_eq!(chosen.path, chromium);
+        assert_eq!(chosen.kind, BrowserKind::Chromium);
+
+        let missing = dir.path().join("missing-override.exe");
+        assert!(
+            select_browser(Some(&missing), Some(&firefox), std::slice::from_ref(&edge)).is_none()
+        );
+
+        let chosen = select_browser(None, Some(&firefox), std::slice::from_ref(&edge)).unwrap();
+        assert_eq!(chosen.kind, BrowserKind::Firefox);
+        assert_eq!(chosen.name, "Firefox Portable");
+
+        let chosen = select_browser(None, None, std::slice::from_ref(&edge)).unwrap();
+        assert_eq!(chosen.kind, BrowserKind::Chromium);
+        assert_eq!(chosen.name, "Microsoft Edge");
+
+        let missing_firefox = dir.path().join("missing-firefox.exe");
+        let chosen =
+            select_browser(None, Some(&missing_firefox), std::slice::from_ref(&edge)).unwrap();
+        assert_eq!(chosen.kind, BrowserKind::Chromium);
+        assert!(select_browser(None, Some(&missing_firefox), &[]).is_none());
+    }
+
+    #[test]
+    fn prepare_firefox_profile_writes_user_js_idempotently() {
+        let dir = tempfile::tempdir().unwrap();
+        prepare_firefox_profile(dir.path()).unwrap();
+        prepare_firefox_profile(dir.path()).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("user.js")).unwrap();
+        assert_eq!(text, FIREFOX_USER_JS);
+        for pref in [
+            r#"user_pref("browser.startup.page", 3);"#,
+            r#"user_pref("browser.sessionstore.privacy_level", 1);"#,
+            r#"user_pref("browser.sessionstore.privacy_level_deferred", 1);"#,
+            r#"user_pref("signon.rememberSignons", false);"#,
+            r#"user_pref("browser.shell.checkDefaultBrowser", false);"#,
+            r#"user_pref("app.update.auto", false);"#,
+            r#"user_pref("toolkit.telemetry.enabled", false);"#,
+        ] {
+            assert!(text.contains(pref), "missing {pref}");
+        }
+    }
 
     #[test]
     fn launch_args_use_dedicated_profile_and_app_window() {
