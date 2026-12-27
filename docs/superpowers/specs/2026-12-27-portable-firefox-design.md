@@ -1,7 +1,7 @@
 # Portable Firefox for Cross-Computer Browser Sessions — Design
 
 Date: 2026-12-27
-Status: Proposed (awaiting user approval)
+Status: Approved 2026-12-27; implemented (see Implementation notes at the end)
 Scope: Windows 10/11 primary; existing macOS/Linux fallbacks remain unchanged.
 
 ## Intent
@@ -80,9 +80,13 @@ explicit save flow unchanged.
   - pins Firefox 162.0.2 and the expected SHA-256 above;
   - downloads the MSI from Mozilla's release directory (or accepts `-MsiPath` for an existing
     verified MSI), verifies SHA-256, and aborts on mismatch;
-  - extracts with an MSI administrative install (`msiexec /a`) into a temp folder; never runs a
-    normal system install;
-  - copies the extracted Firefox files to `-TargetDir`, writes `distribution/policies.json`
+  - verifies the official MSI is the thin-wrapper format, uses 7-Zip (`7z.exe` or
+    `-SevenZipPath`) to extract its embedded `Binary.WrappedExe`, and runs that component in
+    Mozilla's `/ExtractDir` extraction-only mode into a temp folder; never runs a normal system
+    install (implementation note: `msiexec /a` copies only the wrapper MSI and `msiexec /i
+    EXTRACT_DIR=...` needs admin elevation, so both were rejected for the non-admin setup script);
+  - copies the extracted Firefox `core` runtime files to `-TargetDir` (must end in a folder named
+    `firefox`), writes `distribution/policies.json`
     (disable app update, telemetry, studies, password saving prompts, default-browser prompt,
     onboarding/first-run pages), verifies `firefox.exe` exists, and reports version/size;
   - refuses a non-empty existing target unless `-Force`, and contains no secrets.
@@ -182,3 +186,39 @@ explicit save flow unchanged.
   manually updated.
 - Cross-version restore of Firefox profiles is not guaranteed for every future Firefox release;
   if a site logs out, re-authenticate and save again.
+
+## Implementation notes (2026-12-27)
+
+- **Runtime extraction:** the official Firefox MSI is a wrapper around `Binary.WrappedExe` +
+  `setup.cab`. `msiexec /a` copies only the wrapper MSI, and `msiexec /i ... EXTRACT_DIR=... /qn`
+  fails without elevation (exit 1603 / Windows Installer error 1925). The setup script instead
+  uses 7-Zip to extract `Binary.WrappedExe` from the SHA-256-verified MSI and runs it in Mozilla's
+  `/ExtractDir` mode into a temp folder (no admin, exit 0 verified), then copies the extracted
+  `core` runtime to `<target>` and writes `distribution\policies.json`. It refuses targets that
+  do not end in `firefox`; spaced temp paths use the 8.3 short path because the extractor rejects
+  quoted paths. Extracted runtime size is ~362 MB; no standalone license file exists in `core`
+  (license is available via `about:license`; README records MPL-2.0 and the verified MSI hash).
+- **Live Firefox PID tracking:** Firefox 162 on Windows launches through a temporary launcher
+  stub that spawns the real browser process as a child and exits with code 0 after ~2.5 s. The
+  first implementation returned the stub PID, so lock/wipe termination missed the live browser.
+  The launcher now polls Windows Toolhelp snapshots (via target-specific `windows-sys 0.61`) for
+  the direct `firefox.exe` child of the stub (up to 3 s, early exit when the stub exits, stub PID
+  fallback). Verified by an ignored real-Firefox Rust test and real process/termination logs:
+  stub PID 31560 exited at 2.49 s; tracked main PID 31052 survived; `taskkill /PID 31052 /T /F`
+  left zero matching processes.
+- **Real cookie smoke:** headless Firefox 162 set `usbkey_smoke=ok` on
+  `http://127.0.0.1:<port>/set` (exit 0, `cookies.sqlite` created), the profile folder was copied
+  to a new directory, and a second headless launch on `/check` sent
+  `Cookie: usbkey_smoke=ok` (exit 0). This proves Firefox profile-local cookie portability across
+  paths; real provider acceptance on a second physical computer remains unverified.
+- **Normal exit cleanup verified in a real app:** `RunEvent::Exit` previously zeroized the key and
+  removed opted-in workspaces without calling `kill_browsers()`, so closing USB KEY left a tracked
+  dedicated browser running and holding its workspace. The real-app exit smoke caught a stray
+  Chrome window from the old exe blocking `clear_temporary_workspaces`. Fixed by adding
+  `authentication_manager::cleanup_on_exit` (`state.kill_browsers()` → `cleanup_workspaces_on_exit`
+  → WAL checkpoint) and calling it from `RunEvent::Exit`; regression test
+  `exit_cleanup_terminates_tracked_browsers_before_clearing_workspaces` covers the sequence, and
+  the release-app test confirmed `CloseMainWindow()` exited the app in 1035 ms with 0 Firefox
+  processes and no workspace left.
+- **Cold start:** first launch from the exFAT USB runtime took ~10.4 s before the local page
+  request (warm test launches ~5–7 s); tests/smoke should allow >10 s on first run.

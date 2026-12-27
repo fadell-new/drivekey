@@ -71,9 +71,11 @@ with.
   constraints, indexes and transactional writes; WAL + `synchronous=FULL`.
 - **Cryptography**: Argon2id (19 MiB, t=2, p=1 production; per-install random salt) + AES-256-GCM
   with per-record random 96-bit nonces and AAD binding ciphertext to website + account + domain.
-- **Vault lifecycle**: in-memory zeroizing key; lock, emergency lock, USB disconnect, and exit
-  wipe pending auth + workspaces; a 2-second USB volume monitor locks everything when the drive
-  disappears.
+- **Vault lifecycle**: in-memory zeroizing key; lock, emergency lock and USB disconnect terminate
+  tracked browsers and wipe pending auth + all workspaces; normal exit zeroizes the key, terminates
+  tracked browsers, removes workspaces for `clear_workspace_on_exit` websites and checkpoints the
+  WAL (startup sweeps any remaining). A 2-second USB volume monitor locks everything when the
+  drive disappears.
 - **Dedicated browser**: prefers the bundled Firefox Portable at
   `<exe dir>\browsers\firefox\firefox.exe`; `USBKEY_BROWSER_PATH` overrides detection
   (authoritative, no silent fallback if missing); otherwise falls back to Edge/Chrome/Brave/
@@ -81,14 +83,17 @@ with.
   `-profile <workspace> -no-remote <url>` and a rewritten `user.js` (session restore, no prompts/
   updates/telemetry); Chromium launches with `--user-data-dir=<workspace> --app=<url>`. Workspaces
   live under the OS temp directory (`<temp>/usbkey-workspaces/<account-id>/`), never on the USB
-  volume. Each launched browser PID is tracked; locks/emergency lock/USB disconnect terminate
-  those processes (`taskkill /T /F` on Windows, `kill -TERM` elsewhere), retry workspace removal
-  and return `wipe_failed` rather than claiming success. Saving while a Chromium or Firefox root
-  lock marker (`lockfile`/`Singleton*`, `parent.lock`/`.parentlock`/`lock`) is present returns
-  `profile_in_use`. Profiles are archived (both browsers' caches/lock artifacts skipped),
-  encrypted into `vault_blobs`, restored on launch only when the profile family matches the
-  current browser, and swept at startup/lock/exit default. Corrupted, mixed or cross-browser
-  profiles fail closed with `recovery_required` and are cleanly discarded during re-authentication.
+  volume. Each launched browser PID is tracked; on Windows Firefox's launcher stub spawns the live
+  browser as a child and exits, so the app resolves that direct `firefox.exe` child PID via a
+  bounded Toolhelp snapshot (≤3 s, stub-PID fallback). Lock/emergency lock/USB disconnect/normal
+  exit terminate tracked browsers first (`taskkill /T /F` on Windows, `kill -TERM` elsewhere),
+  then retry workspace removal and return `wipe_failed` rather than claiming success. Saving
+  while a Chromium or Firefox root lock marker (`lockfile`/`Singleton*`,
+  `parent.lock`/`.parentlock`/`lock`) is present returns `profile_in_use`. Profiles are archived
+  (both browsers' caches/lock artifacts skipped), encrypted into `vault_blobs`, restored on launch
+  only when the profile family matches the current browser, and swept at startup/lock/exit
+  default. Corrupted, mixed or cross-browser profiles fail closed with `recovery_required` and are
+  cleanly discarded during re-authentication.
 - **Credential hand-off**: exact-origin check + HTTPS-only + mandatory master-password
   re-authentication by default + explicit clipboard copy; the copied secret is forgotten/cleared
   on lock, emergency lock, USB disconnect and exit, and auto-clears after 30 s if unchanged.
@@ -325,5 +330,21 @@ substitute for the automated suites above.
 
 ## Portable Firefox verification results (executed 2026-12-27)
 
-Results are recorded here after the verification run; until this section is filled in, treat the
-portable Firefox runtime and cross-computer behavior as unverified.
+| Check | Command / method | Observed result |
+|---|---|---|
+| Rust format, lint, tests | `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; `cargo test --lib` (with `CARGO_TARGET_DIR` on local SSD) | fmt and clippy exit 0; **88 passed, 0 failed, 1 ignored** (manual real-Firefox test) |
+| Manual real-Firefox launcher test | `USBKEY_BROWSER_PATH=E:\USBKEY\browsers\firefox\firefox.exe cargo test --lib real_firefox_launch_tracks_live_browser_pid_and_terminates_tree -- --ignored --test-threads=1 --nocapture` | Passed (1 test, 6.68 s): launch returned the live main PID after the launcher stub exited; `terminate` stopped it |
+| Frontend checks | `npm run typecheck`; `npm test`; `npm run lint`; `npm run build` | typecheck exit 0; **7 files, 58 tests passed**; lint 0 errors, 12 existing `react-refresh` warnings; production build succeeded (`dist/assets/index-6WhwCySA.js` 406.78 kB) |
+| Portable Firefox setup | `scripts/portable-firefox/setup.ps1 -MsiPath <verified msi> -TargetDir E:\USBKEY\browsers\firefox` plus two negative runs | exit 0 with `OK Firefox 162.0.2 -> E:\USBKEY\browsers\firefox`; runtime 361.7 MB; bad-hash MSI and non-empty target without `-Force` both exited 1 with expected errors and left the target untouched |
+| Real Firefox launch + cookie smoke | `ff-smoke2.cjs` (extracted Firefox 162.0.2, local HTTP server, async spawned processes; temp profiles under `%TEMP%\opencode\usbkey-ff-smoke`) | Launcher stub PID 31560 exited 0 at 2493 ms; live main PID 31052 (parent 31560) was alive and served the request (cold first request at 10.43 s); `taskkill /PID 31052 /T /F` left 0 matching processes. Headless `/set` exited 0 in 6.83 s and created `cookies.sqlite`; profile copied to a new directory; `/check` exited 0 in 5.71 s and sent `Cookie: usbkey_smoke=ok` |
+| Final release build | `npm run tauri build -- --no-bundle` (third build after exit-cleanup fix; `CARGO_TARGET_DIR` on local SSD) | exit 0 in 150.7 s; `usb-key.exe` 13,566,976 bytes; SHA-256 `959605C6B09EED156A1F360551BBB30D915480E7587F7AE67174537A155F8718`; deployed to `E:\USBKEY\usb-key.exe` (2026-12-27 18:09:48) |
+| Release-app launch/wipe smoke | Deployed `E:\USBKEY\usb-key.exe` with temp `USBKEY_DATA_DIR`, WebView2 CDP `invoke`, bundled detection (no `USBKEY_BROWSER_PATH`) | `browser_info = {available:true, name:"Firefox Portable", path:"E:\\USBKEY\\browsers\\firefox\\firefox.exe"}`; UI text contained `Firefox Portable`; temp Vault initialized; Browser-session site/account created; `begin_website_authentication` launched live Firefox main PID 27840 in workspace `usbkey-workspaces\700597cf-…` with `user.js` (session-restore pref), `prefs.js` and `cookies.sqlite`; `clear_temporary_workspaces` returned `{cleared:1}`; after 3 s 0 matching Firefox processes and the workspace was gone; `vault_lock` returned `unlocked:false` |
+| Release-app normal-exit smoke | Same app: unlock, `begin_website_authentication` (main PID 684, cookie DB present), then `CloseMainWindow()` | `CloseMainWindow` returned true; app exited in 1035 ms; 0 matching Firefox processes and workspace removed; 0 `usb-key.exe` / `firefox.exe` processes remained |
+| User Vault untouched | `E:\USBKEY\usbkey-data\vault.db` before/after all smoke tests (smoke used a temp `USBKEY_DATA_DIR`) | unchanged: 135,168 bytes, last write 2026-12-27 17:48:54, SHA-256 `F919096E108C69D1029CE9302BBD23BF5777E03D8212C39FF4A40C5B6AC0E16E` (hash also verified unchanged immediately around the first deploy) |
+
+**Issues found and fixed during real verification:**
+- Firefox on Windows launches through a launcher stub that exits after ~2.5 s. The first implementation returned the stub PID, so tracked termination missed the live browser. Fixed in `browser.rs`: `resolve_firefox_main_pid` polls a Toolhelp snapshot (≤3 s, early exit when the stub exits) for the direct `firefox.exe` child and returns that live PID; target-specific `windows-sys 0.61` added; covered by the pure selection test and the ignored real-Firefox test above.
+- The previous exit handler never called `kill_browsers()`. A dedicated Chrome window launched by the old exe (process tree rooted at PID 29880, parent old USB KEY PID 28948) stayed open and locked workspace `ffd8abb2-…`, which made `clear_temporary_workspaces` return `wipe_failed`. That old dedicated-Chrome tree was closed (9 processes; unrelated everyday browsers were left alone) and the stale temp workspace removed. Code fixed by `authentication_manager::cleanup_on_exit` (calls `state.kill_browsers()`, then `cleanup_workspaces_on_exit`, then `PRAGMA wal_checkpoint(TRUNCATE)`), used by `RunEvent::Exit` in `lib.rs`, with regression test `exit_cleanup_terminates_tracked_browsers_before_clearing_workspaces`.
+- Setup extraction: official Firefox MSI is a wrapper. `msiexec /a` copied only the MSI and `msiexec /i EXTRACT_DIR=…` required elevation (exit 1603 / error 1925). The setup script uses 7-Zip to extract `Binary.WrappedExe` from the SHA-256-verified MSI and runs Mozilla's `/ExtractDir` extraction-only mode without admin rights.
+
+**Not verified here:** an actual second physical computer or Windows user profile, classroom-PC group policy/executable restrictions, and real provider (ChatGPT/Claude/Gemini/etc.) session acceptance or MFA behavior. Cookie persistence was verified by copying a Firefox profile directory to a different path on this machine; provider-side session validity remains unknown. The old exe backup is at `%TEMP%\opencode\usb-key-backup-20261227-175003.exe`.

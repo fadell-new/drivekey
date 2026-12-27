@@ -186,17 +186,27 @@ address space, no protection against a compromised host while unlocked.
   Chromium: `Local State` or `Default/`). Ambiguous, unmarked or mismatched workspaces are removed
   and fail with `recovery_required`; the explicit Re-authenticate flow discards the saved blob and
   starts fresh.
+- **Firefox launcher-stub tracking (Windows):** Firefox's top-level `firefox.exe` launcher stub
+  spawns the real browser process as a child and exits after ~2.5 s. The launcher resolves that
+  direct child with a bounded Toolhelp process snapshot (≤3 s poll, early exit when the stub
+  exits, stub-PID fallback) and records the live browser PID so lock/emergency lock/USB disconnect
+  termination kills the browser and its child processes. Residual risk: a future Firefox release
+  that changes its launcher topology could make the app fall back to the dead stub PID and fail to
+  terminate the browser; rerun the manual real-Firefox test (`#[ignore]` in `browser.rs`) when
+  updating the pinned Firefox version.
 - Workspace directory names are account UUIDs validated to `[A-Za-z0-9-]{1,64}`.
 - **Recovery flow:** tampered/corrupted profile → `launch_website` returns `recovery_required`;
   explicit `begin_website_authentication` discards the unreadable blob, clears the association,
   marks the session unavailable and opens a fresh empty workspace for sign-in/sealing again.
 - Wipe triggers: application startup (stale workspace sweep), normal lock, emergency lock, USB
-  disconnect, `clear_temporary_workspaces`, and exit cleanup. Every lock-style wipe first
-  terminates the dedicated browser processes launched during the session (`taskkill /T /F` on
-  Windows, `kill -TERM` elsewhere) and retries directory removal; failure surfaces as
-  `wipe_failed` rather than a false success. On exit, websites with
-  `clear_workspace_on_exit = false` keep their workspace until the next startup sweep/lock, while
-  the Vault key is always zeroized and pending auth/clipboard state cleared.
+  disconnect, `clear_temporary_workspaces`, and normal application exit. Every lock-style wipe and
+  normal exit first terminates tracked dedicated browser processes launched during the session
+  (`taskkill /T /F` on Windows, `kill -TERM` elsewhere; on Windows Firefox's launcher stub is
+  tracked via its live `firefox.exe` child PID) and then removes workspaces; failure surfaces as
+  `wipe_failed` rather than a false success. On exit, `cleanup_on_exit` terminates all tracked
+  browsers, removes workspaces for websites with `clear_workspace_on_exit = true`, and checkpoints
+  the WAL; `clear_workspace_on_exit = false` sites keep their workspace until the next startup
+  sweep/lock. The Vault key is always zeroized and pending auth/clipboard state cleared.
 - In-use plaintext: workspace files live only in the OS temp directory and are unprotected while
   the dedicated browser runs; OS file permissions apply. A crash leaves files until the next
   startup sweep (or `clear_temporary_workspaces`).
@@ -260,8 +270,9 @@ address space, no protection against a compromised host while unlocked.
    acceptance by real providers and classroom-PC policies blocking removable-drive executables
    are not verified by automated tests.
 5. **Plaintext workspace while in use** in the OS temp directory; it is swept at startup and on
-   lock/emergency/disconnect. The per-website `clear_workspace_on_exit=false` setting leaves its
-   workspace in temp after exit only until the next startup sweep or lock.
+   lock/emergency/disconnect. Normal exit terminates tracked browsers and removes
+   `clear_workspace_on_exit=true` workspaces; the `false` setting leaves its workspace in temp
+   after exit only until the next startup sweep or lock.
 6. **Clipboard hand-off only** — there is no in-browser autofill extension; the user pastes
    manually (Sessions → Copy password → re-authenticate → paste). Origin checks are
    caller-asserted, not observed from the browser tab.

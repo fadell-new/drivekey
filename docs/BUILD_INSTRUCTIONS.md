@@ -123,6 +123,10 @@ app reports `usb.monitored = false`.
   browser/update/telemetry/password-prompt prefs). Chromium fallback args are unchanged
   (`--user-data-dir`, `--app`). `distribution\policies.json` disables Firefox updates,
   telemetry, studies, onboarding/first-run pages and password-saving prompts.
+- Firefox PID tracking on Windows: the top-level `firefox.exe` launcher stub creates the real
+  browser process as a child and exits (~2.5 s). The app resolves the direct `firefox.exe` child
+  via a bounded Toolhelp process snapshot (≤3 s, early exit when the stub exits, stub PID
+  fallback) and returns that live PID, so lock/wipe termination kills the browser tree.
 - Updates: pinned/manual. Change version/hash/URLs in `setup.ps1` and rerun with `-Force`.
   Auto-update stays disabled.
 - Profile archives: Firefox caches and lock artifacts (`cache2`, `startupCache`, `crashes`,
@@ -146,3 +150,15 @@ app reports `usb.monitored = false`.
 - Profiles saved by one browser family are rejected under another (`recovery_required`); the
   user re-authenticates in the active browser. Providers may still require verification when a
   Firefox profile is restored on another computer.
+- Normal app exit (`cleanup_on_exit`, called from `RunEvent::Exit`) zeroizes the Vault key, clears
+  pending/clipboard state, calls `state.kill_browsers()` on tracked browser processes, removes
+  workspaces for `clear_workspace_on_exit=true` websites and checkpoints the WAL; `false` websites
+  keep their workspace until the next startup sweep/lock. Regression test:
+  `exit_cleanup_terminates_tracked_browsers_before_clearing_workspaces`.
+- Manual real-Firefox launcher/termination check (Windows, opens a Firefox window for ~4 s):
+
+  ```powershell
+  $env:USBKEY_BROWSER_PATH = "E:\USBKEY\browsers\firefox\firefox.exe"
+  $env:CARGO_TARGET_DIR = "C:\path\to\fast\target"   # optional; avoid exFAT build cache
+  cargo test --lib real_firefox_launch_tracks_live_browser_pid_and_terminates_tree -- --ignored --test-threads=1 --nocapture
+  ```
