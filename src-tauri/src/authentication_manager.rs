@@ -454,12 +454,11 @@ async fn load_profile_blob(
     .bind(account_id)
     .fetch_optional(&state.pool)
     .await
-    .map_err(|_| AppError::database())?;
+    .map_err(AppError::db)?;
     match row {
         Some(row) => Ok(Some((
-            row.try_get("nonce").map_err(|_| AppError::database())?,
-            row.try_get("ciphertext")
-                .map_err(|_| AppError::database())?,
+            row.try_get("nonce").map_err(AppError::db)?,
+            row.try_get("ciphertext").map_err(AppError::db)?,
         ))),
         None => Ok(None),
     }
@@ -674,18 +673,18 @@ async fn discard_unreadable_profile(
     account_id: &str,
 ) -> AppResult<()> {
     let now = now_ms();
-    let mut tx = state.pool.begin().await.map_err(|_| AppError::database())?;
+    let mut tx = state.pool.begin().await.map_err(AppError::db)?;
     sqlx::query("DELETE FROM vault_blobs WHERE account_id = ? AND kind = 'browser_profile'")
         .bind(account_id)
         .execute(&mut *tx)
         .await
-        .map_err(|_| AppError::database())?;
+        .map_err(AppError::db)?;
     sqlx::query("UPDATE accounts SET profile_id = NULL, updated_at = ? WHERE id = ?")
         .bind(now)
         .bind(account_id)
         .execute(&mut *tx)
         .await
-        .map_err(|_| AppError::database())?;
+        .map_err(AppError::db)?;
     sqlx::query(
         "UPDATE session_metadata SET profile_id = NULL, availability = 'unavailable', last_checked_at = ?, updated_at = ? WHERE account_id = ?",
     )
@@ -694,14 +693,14 @@ async fn discard_unreadable_profile(
     .bind(account_id)
     .execute(&mut *tx)
     .await
-    .map_err(|_| AppError::database())?;
+    .map_err(AppError::db)?;
     sqlx::query("UPDATE websites SET updated_at = ? WHERE id = ?")
         .bind(now)
         .bind(website_id)
         .execute(&mut *tx)
         .await
-        .map_err(|_| AppError::database())?;
-    tx.commit().await.map_err(|_| AppError::database())?;
+        .map_err(AppError::db)?;
+    tx.commit().await.map_err(AppError::db)?;
     state.emit("sessions");
     state.emit("websites");
     Ok(())
@@ -754,7 +753,7 @@ pub async fn save_authenticated_profile(
     let size_bytes = archive.len() as i64;
     let now = now_ms();
 
-    let mut tx = state.pool.begin().await.map_err(|_| AppError::database())?;
+    let mut tx = state.pool.begin().await.map_err(AppError::db)?;
     sqlx::query(
         "INSERT INTO vault_blobs (id, website_id, account_id, kind, nonce, ciphertext, size_bytes, created_at, updated_at) \
          VALUES (?, ?, ?, 'browser_profile', ?, ?, ?, ?, ?) \
@@ -772,14 +771,14 @@ pub async fn save_authenticated_profile(
     .bind(now)
     .execute(&mut *tx)
     .await
-    .map_err(|_| AppError::database())?;
+    .map_err(AppError::db)?;
     sqlx::query("UPDATE accounts SET profile_id = ?, updated_at = ? WHERE id = ?")
         .bind(&profile_id)
         .bind(now)
         .bind(&record.account_id)
         .execute(&mut *tx)
         .await
-        .map_err(|_| AppError::database())?;
+        .map_err(AppError::db)?;
     sqlx::query(
         "UPDATE session_metadata SET profile_id = ?, availability = 'available', last_authenticated_at = ?, last_checked_at = ?, updated_at = ? WHERE account_id = ?",
     )
@@ -790,14 +789,14 @@ pub async fn save_authenticated_profile(
     .bind(&record.account_id)
     .execute(&mut *tx)
     .await
-    .map_err(|_| AppError::database())?;
+    .map_err(AppError::db)?;
     sqlx::query("UPDATE websites SET updated_at = ? WHERE id = ?")
         .bind(now)
         .bind(&record.website_id)
         .execute(&mut *tx)
         .await
-        .map_err(|_| AppError::database())?;
-    tx.commit().await.map_err(|_| AppError::database())?;
+        .map_err(AppError::db)?;
+    tx.commit().await.map_err(AppError::db)?;
 
     state.clear_pending_auth_for(&record.account_id);
     state.emit("sessions");

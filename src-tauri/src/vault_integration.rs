@@ -96,7 +96,7 @@ impl VaultService {
         let row = sqlx::query("SELECT 1 FROM vault_meta WHERE id = 1")
             .fetch_optional(pool)
             .await
-            .map_err(|_| AppError::database())?;
+            .map_err(AppError::db)?;
         Ok(row.is_some())
     }
 
@@ -340,21 +340,21 @@ async fn load_meta(pool: &SqlitePool) -> AppResult<Option<VaultMeta>> {
     )
     .fetch_optional(pool)
     .await
-    .map_err(|_| AppError::database())?;
+    .map_err(AppError::db)?;
     let Some(row) = row else {
         return Ok(None);
     };
-    let kdf: String = row.try_get("kdf").map_err(|_| AppError::database())?;
+    let kdf: String = row.try_get("kdf").map_err(AppError::db)?;
     if kdf != "argon2id" {
         return Err(AppError::new(
             "vault_error",
             "Unsupported Vault key derivation algorithm.",
         ));
     }
-    let salt: Vec<u8> = row.try_get("salt").map_err(|_| AppError::database())?;
-    let m_cost: i64 = row.try_get("m_cost").map_err(|_| AppError::database())?;
-    let t_cost: i64 = row.try_get("t_cost").map_err(|_| AppError::database())?;
-    let p_cost: i64 = row.try_get("p_cost").map_err(|_| AppError::database())?;
+    let salt: Vec<u8> = row.try_get("salt").map_err(AppError::db)?;
+    let m_cost: i64 = row.try_get("m_cost").map_err(AppError::db)?;
+    let t_cost: i64 = row.try_get("t_cost").map_err(AppError::db)?;
+    let p_cost: i64 = row.try_get("p_cost").map_err(AppError::db)?;
     // Never trust KDF costs read from a tampered database: clamp before Argon2 allocates.
     if !(1..=262_144).contains(&m_cost)
         || !(1..=16).contains(&t_cost)
@@ -365,12 +365,8 @@ async fn load_meta(pool: &SqlitePool) -> AppResult<Option<VaultMeta>> {
             "The Vault key derivation parameters are outside the supported range.",
         ));
     }
-    let verifier_nonce: Vec<u8> = row
-        .try_get("verifier_nonce")
-        .map_err(|_| AppError::database())?;
-    let verifier_ciphertext: Vec<u8> = row
-        .try_get("verifier_ciphertext")
-        .map_err(|_| AppError::database())?;
+    let verifier_nonce: Vec<u8> = row.try_get("verifier_nonce").map_err(AppError::db)?;
+    let verifier_ciphertext: Vec<u8> = row.try_get("verifier_ciphertext").map_err(AppError::db)?;
     Ok(Some(VaultMeta {
         params: VaultParams {
             m_cost_kib: u32::try_from(m_cost).unwrap_or(0),

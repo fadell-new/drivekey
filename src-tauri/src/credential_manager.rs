@@ -43,7 +43,7 @@ pub async fn upsert_credential_tx(
     .bind(now)
     .execute(&mut **tx)
     .await
-    .map_err(|_| AppError::database())?;
+    .map_err(AppError::db)?;
     Ok(())
 }
 
@@ -77,25 +77,17 @@ pub async fn copy_credential_to_clipboard(
     .bind(&input.account_id)
     .fetch_optional(&state.pool)
     .await
-    .map_err(|_| AppError::database())?
+    .map_err(AppError::db)?
     .ok_or_else(|| AppError::new("account_not_found", "That account no longer exists."))?;
 
-    let website_id: String = row
-        .try_get("website_id")
-        .map_err(|_| AppError::database())?;
-    let normalized_origin: String = row
-        .try_get("normalized_origin")
-        .map_err(|_| AppError::database())?;
-    let domain: String = row.try_get("domain").map_err(|_| AppError::database())?;
-    let auth_type: String = row
-        .try_get("authentication_type")
-        .map_err(|_| AppError::database())?;
-    let disable_autofill: i64 = row
-        .try_get("disable_autofill")
-        .map_err(|_| AppError::database())?;
+    let website_id: String = row.try_get("website_id").map_err(AppError::db)?;
+    let normalized_origin: String = row.try_get("normalized_origin").map_err(AppError::db)?;
+    let domain: String = row.try_get("domain").map_err(AppError::db)?;
+    let auth_type: String = row.try_get("authentication_type").map_err(AppError::db)?;
+    let disable_autofill: i64 = row.try_get("disable_autofill").map_err(AppError::db)?;
     let require_auth: i64 = row
         .try_get("require_auth_before_autofill")
-        .map_err(|_| AppError::database())?;
+        .map_err(AppError::db)?;
 
     if auth_type != "credential_manager" {
         return Err(AppError::new(
@@ -159,19 +151,15 @@ pub async fn copy_credential_to_clipboard(
     .bind(&website_id)
     .fetch_optional(&state.pool)
     .await
-    .map_err(|_| AppError::database())?
+    .map_err(AppError::db)?
     .ok_or_else(|| {
         AppError::new(
             "credential_missing",
             "No password is stored for this account.",
         )
     })?;
-    let nonce: Vec<u8> = secret_row
-        .try_get("nonce")
-        .map_err(|_| AppError::database())?;
-    let ciphertext: Vec<u8> = secret_row
-        .try_get("ciphertext")
-        .map_err(|_| AppError::database())?;
+    let nonce: Vec<u8> = secret_row.try_get("nonce").map_err(AppError::db)?;
+    let ciphertext: Vec<u8> = secret_row.try_get("ciphertext").map_err(AppError::db)?;
 
     let aad = credential_aad(&website_id, &input.account_id, &domain);
     let plaintext = state.vault.open(&nonce, &ciphertext, &aad)?;

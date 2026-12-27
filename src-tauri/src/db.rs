@@ -29,8 +29,16 @@ pub async fn connect(db_path: &Path) -> AppResult<SqlitePool> {
         .journal_mode(SqliteJournalMode::Wal)
         .synchronous(SqliteSynchronous::Full)
         .busy_timeout(Duration::from_secs(5));
+    // Keep at least one connection alive for the app lifetime: on removable/exFAT volumes,
+    // letting the pool drop to zero connections closes the last WAL handle (auto-checkpoint +
+    // WAL deletion), which can leave later reconnects fragile. A persistent local SQLite
+    // connection is cheap and keeps WAL state stable.
     let pool = SqlitePoolOptions::new()
         .max_connections(5)
+        .min_connections(1)
+        .idle_timeout(None)
+        .max_lifetime(None)
+        .acquire_timeout(Duration::from_secs(15))
         .connect_with(options)
         .await
         .map_err(|_| {

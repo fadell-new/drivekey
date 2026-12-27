@@ -14,11 +14,9 @@ pub async fn get_session_status(
         .bind(account_id)
         .fetch_optional(pool)
         .await
-        .map_err(|_| AppError::database())?
+        .map_err(AppError::db)?
         .ok_or_else(|| AppError::new("account_not_found", "That account no longer exists."))?;
-    let account_profile_id: Option<String> = account
-        .try_get("profile_id")
-        .map_err(|_| AppError::database())?;
+    let account_profile_id: Option<String> = account.try_get("profile_id").map_err(AppError::db)?;
 
     let has_blob: i64 = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM vault_blobs WHERE account_id = ? AND kind = 'browser_profile')",
@@ -26,7 +24,7 @@ pub async fn get_session_status(
     .bind(account_id)
     .fetch_one(pool)
     .await
-    .map_err(|_| AppError::database())?;
+    .map_err(AppError::db)?;
 
     let session = sqlx::query(
         "SELECT profile_id, availability, last_authenticated_at, last_checked_at \
@@ -35,19 +33,17 @@ pub async fn get_session_status(
     .bind(account_id)
     .fetch_optional(pool)
     .await
-    .map_err(|_| AppError::database())?;
+    .map_err(AppError::db)?;
 
     let (availability, last_authenticated_at, last_checked_at) = match session {
         Some(row) => {
-            let raw: String = row
-                .try_get("availability")
-                .map_err(|_| AppError::database())?;
+            let raw: String = row.try_get("availability").map_err(AppError::db)?;
             (
                 SessionAvailability::parse(&raw).unwrap_or(SessionAvailability::Unknown),
                 row.try_get::<Option<i64>, _>("last_authenticated_at")
-                    .map_err(|_| AppError::database())?,
+                    .map_err(AppError::db)?,
                 row.try_get::<Option<i64>, _>("last_checked_at")
-                    .map_err(|_| AppError::database())?,
+                    .map_err(AppError::db)?,
             )
         }
         None => (SessionAvailability::Unknown, None, None),
@@ -74,7 +70,7 @@ pub async fn mark_pending(pool: &SqlitePool, account_id: &str, now: i64) -> AppR
     .bind(account_id)
     .execute(pool)
     .await
-    .map_err(|_| AppError::database())?;
+    .map_err(AppError::db)?;
     Ok(())
 }
 
@@ -88,7 +84,7 @@ pub async fn touch_last_checked(pool: &SqlitePool, account_id: &str, now: i64) -
     .bind(account_id)
     .execute(pool)
     .await
-    .map_err(|_| AppError::database())?;
+    .map_err(AppError::db)?;
     Ok(())
 }
 
@@ -108,7 +104,7 @@ pub async fn mark_session_unavailable(
     .bind(account_id)
     .execute(&state.pool)
     .await
-    .map_err(|_| AppError::database())?;
+    .map_err(AppError::db)?;
     state.emit("sessions");
     get_session_status(&state.pool, account_id).await
 }

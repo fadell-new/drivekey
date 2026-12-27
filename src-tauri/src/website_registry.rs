@@ -82,21 +82,18 @@ pub async fn load_settings(pool: &SqlitePool, website_id: &str) -> AppResult<Web
     .bind(website_id)
     .fetch_optional(pool)
     .await
-    .map_err(|_| AppError::database())?
+    .map_err(AppError::db)?
     .ok_or_else(AppError::database)?;
     settings_from_row(&row)
 }
 
 pub fn settings_from_row(row: &SqliteRow) -> AppResult<WebsiteSettingsView> {
-    let get =
-        |name: &str| -> AppResult<i64> { row.try_get(name).map_err(|_| AppError::database()) };
-    let allowlist_raw: String = row
-        .try_get("domain_allowlist")
-        .map_err(|_| AppError::database())?;
+    let get = |name: &str| -> AppResult<i64> { row.try_get(name).map_err(AppError::db) };
+    let allowlist_raw: String = row.try_get("domain_allowlist").map_err(AppError::db)?;
     // Fail closed: a corrupted allowlist must not silently become an empty/stricter or altered
     // policy; treat unreadable JSON as a database error.
     let domain_allowlist: Vec<String> =
-        serde_json::from_str(&allowlist_raw).map_err(|_| AppError::database())?;
+        serde_json::from_str(&allowlist_raw).map_err(AppError::db)?;
     Ok(WebsiteSettingsView {
         auto_open: json_i64(get("auto_open")?),
         require_unlock: json_i64(get("require_unlock")?),
@@ -121,7 +118,7 @@ async fn load_accounts(pool: &SqlitePool, website_id: &str) -> AppResult<Vec<Acc
     .bind(website_id)
     .fetch_all(pool)
     .await
-    .map_err(|_| AppError::database())?;
+    .map_err(AppError::db)?;
     rows.iter().map(account_view_from_row).collect()
 }
 
@@ -137,33 +134,20 @@ async fn load_sessions(
     .bind(accounts.first().map(|a| a.website_id.as_str()).unwrap_or(""))
     .fetch_all(pool)
     .await
-    .map_err(|_| AppError::database())?;
+    .map_err(AppError::db)?;
 
     let mut sessions = Vec::new();
     for row in &rows {
-        let account_id: String = row
-            .try_get("account_id")
-            .map_err(|_| AppError::database())?;
-        let availability_raw: String = row
-            .try_get("availability")
-            .map_err(|_| AppError::database())?;
+        let account_id: String = row.try_get("account_id").map_err(AppError::db)?;
+        let availability_raw: String = row.try_get("availability").map_err(AppError::db)?;
         sessions.push(SessionStatusView {
             account_id: account_id.clone(),
-            profile_id: row
-                .try_get("profile_id")
-                .map_err(|_| AppError::database())?,
+            profile_id: row.try_get("profile_id").map_err(AppError::db)?,
             availability: SessionAvailability::parse(&availability_raw)
                 .unwrap_or(SessionAvailability::Unknown),
-            last_authenticated_at: row
-                .try_get("last_authenticated_at")
-                .map_err(|_| AppError::database())?,
-            last_checked_at: row
-                .try_get("last_checked_at")
-                .map_err(|_| AppError::database())?,
-            has_saved_profile: row
-                .try_get::<i64, _>("has_blob")
-                .map_err(|_| AppError::database())?
-                != 0,
+            last_authenticated_at: row.try_get("last_authenticated_at").map_err(AppError::db)?,
+            last_checked_at: row.try_get("last_checked_at").map_err(AppError::db)?,
+            has_saved_profile: row.try_get::<i64, _>("has_blob").map_err(AppError::db)? != 0,
             provider_session_validity: PROVIDER_SESSION_VALIDITY.to_string(),
         });
     }
@@ -192,10 +176,10 @@ pub async fn load_website_detail(pool: &SqlitePool, website_id: &str) -> AppResu
     .bind(website_id)
     .fetch_optional(pool)
     .await
-    .map_err(|_| AppError::database())?
+    .map_err(AppError::db)?
     .ok_or_else(|| AppError::new("website_not_found", "That website is no longer registered."))?;
 
-    let category_raw: String = row.try_get("category").map_err(|_| AppError::database())?;
+    let category_raw: String = row.try_get("category").map_err(AppError::db)?;
     let category = WebsiteCategory::parse(&category_raw).ok_or_else(AppError::database)?;
     let settings = load_settings(pool, website_id).await?;
     let accounts = load_accounts(pool, website_id).await?;
@@ -203,18 +187,14 @@ pub async fn load_website_detail(pool: &SqlitePool, website_id: &str) -> AppResu
     let primary = accounts.first();
 
     let profile = WebsiteProfile {
-        id: row.try_get("id").map_err(|_| AppError::database())?,
-        name: row.try_get("name").map_err(|_| AppError::database())?,
-        url: row.try_get("url").map_err(|_| AppError::database())?,
-        domain: row.try_get("domain").map_err(|_| AppError::database())?,
-        normalized_origin: row
-            .try_get("normalized_origin")
-            .map_err(|_| AppError::database())?,
+        id: row.try_get("id").map_err(AppError::db)?,
+        name: row.try_get("name").map_err(AppError::db)?,
+        url: row.try_get("url").map_err(AppError::db)?,
+        domain: row.try_get("domain").map_err(AppError::db)?,
+        normalized_origin: row.try_get("normalized_origin").map_err(AppError::db)?,
         category,
-        description: row
-            .try_get("description")
-            .map_err(|_| AppError::database())?,
-        icon_url: row.try_get("icon_url").map_err(|_| AppError::database())?,
+        description: row.try_get("description").map_err(AppError::db)?,
+        icon_url: row.try_get("icon_url").map_err(AppError::db)?,
         authentication_type: primary
             .map(|a| a.authentication_type)
             .unwrap_or(AuthenticationType::Manual),
@@ -223,12 +203,8 @@ pub async fn load_website_detail(pool: &SqlitePool, website_id: &str) -> AppResu
         require_auth_before_autofill: settings.require_auth_before_autofill,
         enforce_https: settings.enforce_https,
         profile_id: primary.and_then(|a| a.profile_id.clone()),
-        created_at: row
-            .try_get("created_at")
-            .map_err(|_| AppError::database())?,
-        updated_at: row
-            .try_get("updated_at")
-            .map_err(|_| AppError::database())?,
+        created_at: row.try_get("created_at").map_err(AppError::db)?,
+        updated_at: row.try_get("updated_at").map_err(AppError::db)?,
     };
 
     Ok(WebsiteDetail {
@@ -243,12 +219,12 @@ async fn existing_website_keys(pool: &SqlitePool) -> AppResult<Vec<ExistingWebsi
     let rows = sqlx::query("SELECT id, domain FROM websites")
         .fetch_all(pool)
         .await
-        .map_err(|_| AppError::database())?;
+        .map_err(AppError::db)?;
     rows.iter()
         .map(|row| {
             Ok(ExistingWebsiteKey {
-                id: row.try_get("id").map_err(|_| AppError::database())?,
-                domain: row.try_get("domain").map_err(|_| AppError::database())?,
+                id: row.try_get("id").map_err(AppError::db)?,
+                domain: row.try_get("domain").map_err(AppError::db)?,
             })
         })
         .collect()
@@ -268,7 +244,7 @@ pub async fn list_websites(state: &AppState) -> AppResult<Vec<WebsiteDetail>> {
     )
     .fetch_all(&state.pool)
     .await
-    .map_err(|_| AppError::database())?;
+    .map_err(AppError::db)?;
     let mut out = Vec::with_capacity(ids.len());
     for id in ids {
         out.push(load_website_detail(&state.pool, &id).await?);
@@ -328,7 +304,7 @@ async fn upsert_settings_tx(
     .bind(now)
     .execute(&mut **tx)
     .await
-    .map_err(|_| AppError::database())?;
+    .map_err(AppError::db)?;
     Ok(())
 }
 
@@ -375,9 +351,9 @@ pub async fn create_website(
     let session_id = uuid::Uuid::new_v4().to_string();
     let now = now_ms();
     let allowlist_json =
-        serde_json::to_string(&normalized.domain_allowlist).map_err(|_| AppError::database())?;
+        serde_json::to_string(&normalized.domain_allowlist).map_err(AppError::db)?;
 
-    let mut tx = state.pool.begin().await.map_err(|_| AppError::database())?;
+    let mut tx = state.pool.begin().await.map_err(AppError::db)?;
 
     let insert_site = sqlx::query(
         "INSERT INTO websites (id, name, url, normalized_origin, domain, category, description, icon_url, created_at, updated_at) \
@@ -420,7 +396,7 @@ pub async fn create_website(
     .bind(now)
     .execute(&mut *tx)
     .await
-    .map_err(|_| AppError::database())?;
+    .map_err(AppError::db)?;
 
     sqlx::query(
         "INSERT INTO session_metadata (id, account_id, profile_id, availability, last_authenticated_at, last_checked_at, updated_at) \
@@ -431,7 +407,7 @@ pub async fn create_website(
     .bind(now)
     .execute(&mut *tx)
     .await
-    .map_err(|_| AppError::database())?;
+    .map_err(AppError::db)?;
 
     if let Some(credential) = input.credential.as_ref() {
         upsert_credential_tx(
@@ -445,7 +421,7 @@ pub async fn create_website(
         .await?;
     }
 
-    tx.commit().await.map_err(|_| AppError::database())?;
+    tx.commit().await.map_err(AppError::db)?;
 
     state.emit("websites");
     state.emit("sessions");
@@ -472,16 +448,14 @@ pub async fn update_website(
             .bind(&input.website_id)
             .fetch_optional(&state.pool)
             .await
-            .map_err(|_| AppError::database())?
+            .map_err(AppError::db)?
             .ok_or_else(|| {
                 AppError::new("website_not_found", "That website is no longer registered.")
             })?;
-    let old_domain: String = existing_row
-        .try_get("domain")
-        .map_err(|_| AppError::database())?;
+    let old_domain: String = existing_row.try_get("domain").map_err(AppError::db)?;
     let old_origin: String = existing_row
         .try_get("normalized_origin")
-        .map_err(|_| AppError::database())?;
+        .map_err(AppError::db)?;
 
     let existing: Vec<ExistingWebsiteKey> = existing_website_keys(&state.pool)
         .await?
@@ -535,8 +509,8 @@ pub async fn update_website(
     let now = now_ms();
     let s = &input.settings;
     let allowlist_json =
-        serde_json::to_string(&normalized.domain_allowlist).map_err(|_| AppError::database())?;
-    let mut tx = state.pool.begin().await.map_err(|_| AppError::database())?;
+        serde_json::to_string(&normalized.domain_allowlist).map_err(AppError::db)?;
+    let mut tx = state.pool.begin().await.map_err(AppError::db)?;
 
     // Domain/origin changes are refused while any AAD-bound encrypted material exists; the check
     // runs inside the write transaction (and a DB trigger enforces the same invariant).
@@ -546,13 +520,13 @@ pub async fn update_website(
                 .bind(&input.website_id)
                 .fetch_one(&mut *tx)
                 .await
-                .map_err(|_| AppError::database())?;
+                .map_err(AppError::db)?;
         let blob_count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM vault_blobs WHERE website_id = ?")
                 .bind(&input.website_id)
                 .fetch_one(&mut *tx)
                 .await
-                .map_err(|_| AppError::database())?;
+                .map_err(AppError::db)?;
         if secret_count + blob_count > 0 {
             return Err(domain_locked_error());
         }
@@ -617,7 +591,7 @@ pub async fn update_website(
         }
     }
 
-    tx.commit().await.map_err(|_| AppError::database())?;
+    tx.commit().await.map_err(AppError::db)?;
 
     state.emit("websites");
     state.emit("sessions");
@@ -633,21 +607,21 @@ pub async fn delete_website(state: &AppState, website_id: &str) -> AppResult<Del
             .bind(website_id)
             .fetch_all(&state.pool)
             .await
-            .map_err(|_| AppError::database())?;
+            .map_err(AppError::db)?;
 
-    let mut tx = state.pool.begin().await.map_err(|_| AppError::database())?;
+    let mut tx = state.pool.begin().await.map_err(AppError::db)?;
     let result = sqlx::query("DELETE FROM websites WHERE id = ?")
         .bind(website_id)
         .execute(&mut *tx)
         .await
-        .map_err(|_| AppError::database())?;
+        .map_err(AppError::db)?;
     if result.rows_affected() == 0 {
         return Err(AppError::new(
             "website_not_found",
             "That website is no longer registered.",
         ));
     }
-    tx.commit().await.map_err(|_| AppError::database())?;
+    tx.commit().await.map_err(AppError::db)?;
 
     for account_id in &account_ids {
         state.clear_account_workspace(account_id);

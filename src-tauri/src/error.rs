@@ -1,5 +1,32 @@
 use serde::Serialize;
 use serde_json::Value;
+use std::io::Write;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Append a backend diagnostic line (context + SQLite error message, never secrets or bound
+/// values) to `%LOCALAPPDATA%\USBKEY\usbkey-errors.log` so field failures can be diagnosed
+/// without exposing database internals in the UI.
+pub fn log_backend_error(context: &str, detail: &str) {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
+    let Some(base) = base else { return };
+    let dir = base.join("USBKEY");
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("usbkey-errors.log");
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = writeln!(file, "[{ts}] {context}: {detail}");
+    }
+}
 
 /// Typed error returned to the frontend. Never contains secret material.
 #[derive(Debug, Clone, Serialize, thiserror::Error)]
@@ -39,6 +66,18 @@ impl AppError {
             "database_error",
             "The local vault database could not complete the request.",
         )
+    }
+
+    /// Log the underlying SQLx/SQLite error (context = caller file:line) and return the generic
+    /// `database_error` surfaced to the UI. Bound values/secrets are never logged.
+    #[track_caller]
+    pub fn db(err: impl std::fmt::Display) -> Self {
+        let location = std::panic::Location::caller();
+        log_backend_error(
+            &format!("{}:{}", location.file(), location.line()),
+            &err.to_string(),
+        );
+        Self::database()
     }
 }
 

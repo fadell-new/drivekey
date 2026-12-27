@@ -143,6 +143,27 @@ Full prerequisites, cross-platform notes and build commands: [`docs/BUILD_INSTRU
 Environment overrides: `USBKEY_DATA_DIR`, `USBKEY_BROWSER_PATH`, `USBKEY_USB_ROOT`.
 Default data dir: `usbkey-data` next to the executable (portable) or OS app-data dir.
 
+### How sign-in works (important)
+
+- **Browser session** does **not** log you in automatically and the username/email field is only
+  a label. Click **Launch** → sign in to the site yourself inside the dedicated browser window
+  that opens → **close that browser window** → open **Sessions** → **Save profile**. The encrypted
+  profile is then stored in the Vault and restored on later launches (same PC; some providers may
+  still ask for verification). If the browser window is still open, Save profile refuses with
+  `profile_in_use` on purpose.
+- **Credential manager** never auto-fills or auto-submits. After saving, open **Sessions** →
+  **Copy password** → re-enter your master password → paste it into the sign-in page yourself.
+- **Passkey** stays in your OS/hardware authenticator; USB KEY only opens the dedicated browser.
+- **Manual** stores nothing; you type credentials each time.
+
+### Troubleshooting
+
+- A generic "local vault database could not complete the request" message is written with its
+  exact context + SQLite reason to `%LOCALAPPDATA%\USBKEY\usbkey-errors.log` (never secrets or
+  bound values). Close and reopen the app once, retry, and inspect that log if it recurs.
+- The SQLite pool keeps one persistent connection for the app lifetime so WAL files are not
+  closed/recreated while the app idles on removable exFAT drives.
+
 ### Auto-launch on USB insertion (optional, Windows personal use)
 
 Windows blocks AutoRun from executing programs on removable drives, so the app does not start

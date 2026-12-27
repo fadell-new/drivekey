@@ -109,44 +109,28 @@ pub fn validate_account_update(
 }
 
 pub(crate) fn account_view_from_row(row: &SqliteRow) -> AppResult<AccountView> {
-    let auth_raw: String = row
-        .try_get("authentication_type")
-        .map_err(|_| AppError::database())?;
+    let auth_raw: String = row.try_get("authentication_type").map_err(AppError::db)?;
     let auth = AuthenticationType::parse(&auth_raw).ok_or_else(AppError::database)?;
     Ok(AccountView {
-        id: row.try_get("id").map_err(|_| AppError::database())?,
-        website_id: row
-            .try_get("website_id")
-            .map_err(|_| AppError::database())?,
-        display_name: row
-            .try_get("display_name")
-            .map_err(|_| AppError::database())?,
-        username_label: row
-            .try_get("username_label")
-            .map_err(|_| AppError::database())?,
-        description: row
-            .try_get("description")
-            .map_err(|_| AppError::database())?,
-        color: row.try_get("color").map_err(|_| AppError::database())?,
-        icon: row.try_get("icon").map_err(|_| AppError::database())?,
+        id: row.try_get("id").map_err(AppError::db)?,
+        website_id: row.try_get("website_id").map_err(AppError::db)?,
+        display_name: row.try_get("display_name").map_err(AppError::db)?,
+        username_label: row.try_get("username_label").map_err(AppError::db)?,
+        description: row.try_get("description").map_err(AppError::db)?,
+        color: row.try_get("color").map_err(AppError::db)?,
+        icon: row.try_get("icon").map_err(AppError::db)?,
         authentication_type: auth,
-        profile_id: row
-            .try_get("profile_id")
-            .map_err(|_| AppError::database())?,
+        profile_id: row.try_get("profile_id").map_err(AppError::db)?,
         credential_stored: row
             .try_get::<i64, _>("credential_stored")
-            .map_err(|_| AppError::database())?
+            .map_err(AppError::db)?
             != 0,
         has_saved_profile: row
             .try_get::<i64, _>("has_saved_profile")
-            .map_err(|_| AppError::database())?
+            .map_err(AppError::db)?
             != 0,
-        created_at: row
-            .try_get("created_at")
-            .map_err(|_| AppError::database())?,
-        updated_at: row
-            .try_get("updated_at")
-            .map_err(|_| AppError::database())?,
+        created_at: row.try_get("created_at").map_err(AppError::db)?,
+        updated_at: row.try_get("updated_at").map_err(AppError::db)?,
     })
 }
 
@@ -161,7 +145,7 @@ pub async fn load_account_view(pool: &SqlitePool, account_id: &str) -> AppResult
     .bind(account_id)
     .fetch_optional(pool)
     .await
-    .map_err(|_| AppError::database())?
+    .map_err(AppError::db)?
     .ok_or_else(|| AppError::new("account_not_found", "That account no longer exists."))?;
     account_view_from_row(&row)
 }
@@ -175,31 +159,21 @@ pub async fn load_account_record(pool: &SqlitePool, account_id: &str) -> AppResu
     .bind(account_id)
     .fetch_optional(pool)
     .await
-    .map_err(|_| AppError::database())?
+    .map_err(AppError::db)?
     .ok_or_else(|| AppError::new("account_not_found", "That account no longer exists."))?;
-    let auth_raw: String = row
-        .try_get("authentication_type")
-        .map_err(|_| AppError::database())?;
+    let auth_raw: String = row.try_get("authentication_type").map_err(AppError::db)?;
     let authentication_type =
         AuthenticationType::parse(&auth_raw).ok_or_else(AppError::database)?;
-    let website_id: String = row
-        .try_get("website_id")
-        .map_err(|_| AppError::database())?;
+    let website_id: String = row.try_get("website_id").map_err(AppError::db)?;
     let settings = load_settings(pool, &website_id).await?;
     Ok(AccountRecord {
         account_id: account_id.to_string(),
         website_id,
         authentication_type,
-        website_url: row
-            .try_get("website_url")
-            .map_err(|_| AppError::database())?,
-        normalized_origin: row
-            .try_get("normalized_origin")
-            .map_err(|_| AppError::database())?,
-        domain: row.try_get("domain").map_err(|_| AppError::database())?,
-        profile_id: row
-            .try_get("profile_id")
-            .map_err(|_| AppError::database())?,
+        website_url: row.try_get("website_url").map_err(AppError::db)?,
+        normalized_origin: row.try_get("normalized_origin").map_err(AppError::db)?,
+        domain: row.try_get("domain").map_err(AppError::db)?,
+        profile_id: row.try_get("profile_id").map_err(AppError::db)?,
         settings,
     })
 }
@@ -212,13 +186,11 @@ pub async fn create_account(state: &AppState, input: CreateAccountInput) -> AppR
         .bind(&input.website_id)
         .fetch_optional(&state.pool)
         .await
-        .map_err(|_| AppError::database())?
+        .map_err(AppError::db)?
         .ok_or_else(|| {
             AppError::new("website_not_found", "That website is no longer registered.")
         })?;
-    let domain: String = website
-        .try_get("domain")
-        .map_err(|_| AppError::database())?;
+    let domain: String = website.try_get("domain").map_err(AppError::db)?;
 
     let (fields, auth_type) = match validate_new_account(&input.account, input.credential.as_ref())
     {
@@ -232,7 +204,7 @@ pub async fn create_account(state: &AppState, input: CreateAccountInput) -> AppR
     let account_id = uuid::Uuid::new_v4().to_string();
     let session_id = uuid::Uuid::new_v4().to_string();
     let now = now_ms();
-    let mut tx = state.pool.begin().await.map_err(|_| AppError::database())?;
+    let mut tx = state.pool.begin().await.map_err(AppError::db)?;
     let insert = sqlx::query(
         "INSERT INTO accounts (id, website_id, display_name, username_label, description, color, icon, authentication_type, profile_id, created_at, updated_at) \
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
@@ -264,7 +236,7 @@ pub async fn create_account(state: &AppState, input: CreateAccountInput) -> AppR
     .bind(now)
     .execute(&mut *tx)
     .await
-    .map_err(|_| AppError::database())?;
+    .map_err(AppError::db)?;
 
     if let Some(credential) = input.credential.as_ref() {
         upsert_credential_tx(
@@ -282,8 +254,8 @@ pub async fn create_account(state: &AppState, input: CreateAccountInput) -> AppR
         .bind(&input.website_id)
         .execute(&mut *tx)
         .await
-        .map_err(|_| AppError::database())?;
-    tx.commit().await.map_err(|_| AppError::database())?;
+        .map_err(AppError::db)?;
+    tx.commit().await.map_err(AppError::db)?;
 
     state.emit("websites");
     state.emit("sessions");
@@ -308,7 +280,7 @@ pub async fn update_account(state: &AppState, input: UpdateAccountInput) -> AppR
     }
 
     let now = now_ms();
-    let mut tx = state.pool.begin().await.map_err(|_| AppError::database())?;
+    let mut tx = state.pool.begin().await.map_err(AppError::db)?;
     let update = sqlx::query(
         "UPDATE accounts SET display_name = ?, username_label = ?, description = ?, color = ?, icon = ?, updated_at = ? WHERE id = ?",
     )
@@ -343,8 +315,8 @@ pub async fn update_account(state: &AppState, input: UpdateAccountInput) -> AppR
         .bind(&record.website_id)
         .execute(&mut *tx)
         .await
-        .map_err(|_| AppError::database())?;
-    tx.commit().await.map_err(|_| AppError::database())?;
+        .map_err(AppError::db)?;
+    tx.commit().await.map_err(AppError::db)?;
 
     state.emit("websites");
     load_account_view(&state.pool, &input.account_id).await
@@ -356,13 +328,13 @@ pub async fn remove_account(state: &AppState, account_id: &str) -> AppResult<Del
     }
     let record = load_account_record(&state.pool, account_id).await?;
     let now = now_ms();
-    let mut tx = state.pool.begin().await.map_err(|_| AppError::database())?;
+    let mut tx = state.pool.begin().await.map_err(AppError::db)?;
     // Count inside the write transaction so concurrent removals cannot delete the last account.
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts WHERE website_id = ?")
         .bind(&record.website_id)
         .fetch_one(&mut *tx)
         .await
-        .map_err(|_| AppError::database())?;
+        .map_err(AppError::db)?;
     if count <= 1 {
         return Err(last_account_error());
     }
@@ -383,8 +355,8 @@ pub async fn remove_account(state: &AppState, account_id: &str) -> AppResult<Del
         .bind(&record.website_id)
         .execute(&mut *tx)
         .await
-        .map_err(|_| AppError::database())?;
-    tx.commit().await.map_err(|_| AppError::database())?;
+        .map_err(AppError::db)?;
+    tx.commit().await.map_err(AppError::db)?;
 
     state.clear_account_workspace(account_id);
     state.clear_pending_auth_for(account_id);
