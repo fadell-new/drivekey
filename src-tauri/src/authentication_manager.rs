@@ -1,16 +1,19 @@
 //! Dedicated-browser authentication flow and encrypted browser profile persistence.
 //!
 //! Flow:
-//! 1. `begin_website_authentication` / `launch_website` starts a Chromium-based browser with a
-//!    per-account `--user-data-dir` workspace (under the OS temp directory) and opens the site.
+//! 1. `begin_website_authentication` / `launch_website` starts the dedicated browser (bundled
+//!    Firefox Portable when present, otherwise a Chromium-based fallback) with a per-account
+//!    profile workspace under the OS temp directory and opens the site.
 //! 2. The user signs in directly with the provider in that browser window. USB KEY never sees
 //!    passwords, cookies or MFA codes and never bypasses MFA or device trust.
 //! 3. After the user signs in and closes the browser window, `save_authenticated_profile` archives
 //!    the workspace (skipping caches) and seals it with AES-256-GCM into `vault_blobs`.
 //! 4. Later launches materialize the sealed profile into the workspace so the site can be reused
-//!    on this or another compatible computer. The provider's own session rules still apply.
+//!    on this or another compatible computer. Firefox keeps its cookie store inside the profile;
+//!    provider session rules still apply.
 
 use crate::account_manager::load_account_record;
+use crate::browser::{browser_kind_for, BrowserKind};
 use crate::error::{usb_disconnected_error, wipe_failed_error, AppError, AppResult};
 use crate::models::{
     now_ms, AccountIdInput, AuthSessionView, AuthenticationType, ClearWorkspacesResult,
@@ -47,6 +50,13 @@ const SKIP_DIR_NAMES: &[&str] = &[
     "extensions_crx_cache",
     "Safe Browsing",
     "Subresource Filter",
+    "cache2",
+    "startupCache",
+    "crashes",
+    "minidumps",
+    "saved-telemetry-pings",
+    "shader-cache",
+    "thumbnails",
 ];
 
 /// Nested transient lock artifacts skipped while walking (root lock markers are stronger).
@@ -57,16 +67,22 @@ const SKIP_FILE_NAMES: &[&str] = &[
     "lockfile",
     "LOCK",
     "LOCK.old",
+    "parent.lock",
+    ".parentlock",
+    "lock",
 ];
 
-/// Root-level lock markers created by Chromium while a profile is open. If any is present the
-/// browser is still using the workspace and saving must be refused rather than producing a
-/// half-consistent archive.
+/// Root-level lock markers created while a Chromium-based or Firefox profile is open. If any is
+/// present the browser is still using the workspace and saving must be refused rather than
+/// producing a half-consistent archive.
 const ROOT_LOCK_MARKERS: &[&str] = &[
     "lockfile",
     "SingletonLock",
     "SingletonCookie",
     "SingletonSocket",
+    "parent.lock",
+    ".parentlock",
+    "lock",
 ];
 
 pub fn profile_aad(website_id: &str, account_id: &str, domain: &str) -> Vec<u8> {
@@ -76,7 +92,7 @@ pub fn profile_aad(website_id: &str, account_id: &str, domain: &str) -> Vec<u8> 
 fn browser_unavailable_error() -> AppError {
     AppError::new(
         "browser_unavailable",
-        "No Chromium-based browser (Edge, Chrome, Brave or Chromium) was found. Install one or set USBKEY_BROWSER_PATH.",
+        "No dedicated browser was found. Set up Firefox Portable next to usb-key.exe, install Edge/Chrome/Brave/Chromium, or set USBKEY_BROWSER_PATH.",
     )
 }
 
@@ -325,8 +341,9 @@ pub fn collect_profile_files(root: &Path) -> AppResult<Vec<(String, Vec<u8>)>> {
     if !root.is_dir() {
         return Ok(Vec::new());
     }
-    // Chromium keeps a root lock marker while the profile is open. Refuse to snapshot a profile
-    // that is still live so the saved archive is consistent (cookies/journal files flushed).
+    // A Chromium- or Firefox-based browser keeps a root lock marker while the profile is open.
+    // Refuse to snapshot a profile that is still live so the saved archive is consistent
+    // (cookies/journal files flushed).
     for marker in ROOT_LOCK_MARKERS {
         if root.join(marker).exists() {
             return Err(profile_in_use_error());
@@ -501,6 +518,20 @@ fn reset_workspace_dir(workspace: &Path) -> AppResult<()> {
     })
 }
 
+/// Identify which browser family produced a saved profile archive from the marker files the
+/// browsers themselves create. Ambiguous or unmarked workspaces return `None` and are treated as
+/// incompatible rather than silently restored into the wrong browser.
+pub fn detect_profile_browser(workspace: &Path) -> Option<BrowserKind> {
+    let is_file = |name: &str| workspace.join(name).is_file();
+    let firefox = is_file("cookies.sqlite") || is_file("prefs.js") || is_file("key4.db");
+    let chromium = is_file("Local State") || workspace.join("Default").is_dir();
+    match (firefox, chromium) {
+        (true, false) => Some(BrowserKind::Firefox),
+        (false, true) => Some(BrowserKind::Chromium),
+        _ => None,
+    }
+}
+
 async fn open_profile_into_workspace(
     state: &AppState,
     workspace: &Path,
@@ -508,10 +539,18 @@ async fn open_profile_into_workspace(
     account_id: &str,
     domain: &str,
     blob: (Vec<u8>, Vec<u8>),
+    browser_kind: BrowserKind,
 ) -> AppResult<()> {
     let aad = profile_aad(website_id, account_id, domain);
     let archive = state.vault.open(&blob.0, &blob.1, &aad)?;
     materialize_profile(workspace, &archive)?;
+    if detect_profile_browser(workspace) != Some(browser_kind) {
+        let _ = std::fs::remove_dir_all(workspace);
+        return Err(AppError::new(
+            "recovery_required",
+            "The saved browser profile was created by a different browser. Re-authenticate to create a fresh profile in the dedicated browser.",
+        ));
+    }
     Ok(())
 }
 
@@ -542,6 +581,7 @@ pub async fn launch_website(
     if !info.available {
         return Err(browser_unavailable_error());
     }
+    let kind = browser_kind_for(&info);
 
     let workspace = state.workspace_path(&record.account_id)?;
     let mode = if restore_profile {
@@ -553,6 +593,7 @@ pub async fn launch_website(
             &record.account_id,
             &record.domain,
             (nonce, ciphertext),
+            kind,
         )
         .await?;
         "savedProfile"
@@ -603,6 +644,7 @@ pub async fn begin_website_authentication(
     if !info.available {
         return Err(browser_unavailable_error());
     }
+    let kind = browser_kind_for(&info);
 
     let workspace = state.workspace_path(&record.account_id)?;
     let has_pending = state.has_pending_auth(&record.account_id);
@@ -618,6 +660,7 @@ pub async fn begin_website_authentication(
                 &record.account_id,
                 &record.domain,
                 (nonce, ciphertext),
+                kind,
             )
             .await
             {

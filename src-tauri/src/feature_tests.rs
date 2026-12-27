@@ -1462,6 +1462,246 @@ async fn browser_profile_flow_saves_encrypted_archive_and_restores_without_cache
 }
 
 #[tokio::test]
+async fn firefox_profile_archive_roundtrips_and_skips_caches() {
+    let (_dir, state, _clipboard) = harness_with_browser(FakeBrowserLauncher::firefox()).await;
+    init_vault(&state, MASTER).await.unwrap();
+    let detail = create_website(
+        &state,
+        create_input(
+            "ChatGPT",
+            "https://chatgpt.com/",
+            AuthenticationType::BrowserSession,
+            None,
+        ),
+    )
+    .await
+    .unwrap();
+    let account_id = detail.accounts[0].id.clone();
+    let workspace = state.workspace_path(&account_id).unwrap();
+    begin_website_authentication(
+        &state,
+        AccountIdInput {
+            account_id: account_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+
+    write_file(
+        &workspace.join("cookies.sqlite"),
+        b"SQLite format 3\0session=SECRETCOOKIE",
+    );
+    write_file(&workspace.join("prefs.js"), b"// prefs");
+    write_file(&workspace.join("sessionstore.jsonlz4"), b"session");
+    write_file(&workspace.join("key4.db"), b"keys");
+    for cache in [
+        "cache2/entries/x",
+        "startupCache/x",
+        "crashes/x",
+        "minidumps/x",
+        "saved-telemetry-pings/x",
+        "shader-cache/x",
+        "thumbnails/x",
+    ] {
+        write_file(&workspace.join(cache), b"cache-only");
+    }
+    for marker in ["parent.lock", "lock", ".parentlock"] {
+        write_file(&workspace.join(marker), b"in-use");
+        let err = save_authenticated_profile(
+            &state,
+            AccountIdInput {
+                account_id: account_id.clone(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "profile_in_use");
+        assert_eq!(count(&state.pool, "vault_blobs").await, 0);
+        std::fs::remove_file(workspace.join(marker)).unwrap();
+    }
+
+    let saved = save_authenticated_profile(
+        &state,
+        AccountIdInput {
+            account_id: account_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved.availability, SessionAvailability::Available);
+
+    let blob = sqlx::query("SELECT nonce, ciphertext FROM vault_blobs WHERE account_id = ?")
+        .bind(&account_id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap();
+    let nonce: Vec<u8> = blob.try_get("nonce").unwrap();
+    let ciphertext: Vec<u8> = blob.try_get("ciphertext").unwrap();
+    let plain = state
+        .vault
+        .open(
+            &nonce,
+            &ciphertext,
+            &profile_aad(&detail.website.id, &account_id, "chatgpt.com"),
+        )
+        .unwrap();
+    let entries = decode_archive(&plain).unwrap();
+    let mut names: Vec<&str> = entries.iter().map(|(p, _)| p.as_str()).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec![
+            "cookies.sqlite",
+            "key4.db",
+            "prefs.js",
+            "sessionstore.jsonlz4"
+        ]
+    );
+
+    std::fs::remove_dir_all(&workspace).unwrap();
+    let launched = launch_website(
+        &state,
+        LaunchWebsiteInput {
+            account_id: account_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(launched.mode, "savedProfile");
+    assert_eq!(launched.browser_name.as_deref(), Some("Fake Firefox"));
+    assert_eq!(
+        std::fs::read(workspace.join("cookies.sqlite")).unwrap(),
+        b"SQLite format 3\0session=SECRETCOOKIE"
+    );
+    assert!(!workspace.join("cache2").exists());
+    assert!(state.has_pending_auth(&account_id));
+}
+
+#[tokio::test]
+async fn chromium_profile_saved_under_firefox_requires_reauth_and_is_discarded() {
+    let (_dir, state, _clipboard) = harness_with_browser(FakeBrowserLauncher::firefox()).await;
+    init_vault(&state, MASTER).await.unwrap();
+    let detail = create_website(
+        &state,
+        create_input(
+            "Legacy",
+            "https://legacy.example.com/",
+            AuthenticationType::BrowserSession,
+            None,
+        ),
+    )
+    .await
+    .unwrap();
+    let account_id = detail.accounts[0].id.clone();
+    let workspace = state.workspace_path(&account_id).unwrap();
+    begin_website_authentication(
+        &state,
+        AccountIdInput {
+            account_id: account_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    write_file(&workspace.join("Local State"), b"{}");
+    write_file(&workspace.join("Default/Cookies"), b"legacy-cookie");
+    save_authenticated_profile(
+        &state,
+        AccountIdInput {
+            account_id: account_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+
+    std::fs::remove_dir_all(&workspace).unwrap();
+    let err = launch_website(
+        &state,
+        LaunchWebsiteInput {
+            account_id: account_id.clone(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "recovery_required");
+    assert!(
+        !workspace.exists(),
+        "mismatched restore must remove the workspace"
+    );
+
+    let recovered = begin_website_authentication(
+        &state,
+        AccountIdInput {
+            account_id: account_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(recovered.status, "pending");
+    assert!(!workspace.join("Default/Cookies").exists());
+    let status = get_session_status(&state.pool, &account_id).await.unwrap();
+    assert!(!status.has_saved_profile);
+    assert_eq!(count(&state.pool, "vault_blobs").await, 0);
+}
+
+#[tokio::test]
+async fn firefox_profile_saved_under_chromium_fallback_requires_reauth() {
+    let h = harness().await; // Fake Edge => Chromium
+    init_unlocked(&h).await;
+    let detail = create_website(
+        &h.state,
+        create_input(
+            "Portable",
+            "https://portable.example.com/",
+            AuthenticationType::BrowserSession,
+            None,
+        ),
+    )
+    .await
+    .unwrap();
+    let account_id = detail.accounts[0].id.clone();
+    let workspace = h.state.workspace_path(&account_id).unwrap();
+    begin_website_authentication(
+        &h.state,
+        AccountIdInput {
+            account_id: account_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    write_file(&workspace.join("cookies.sqlite"), b"firefox-cookie");
+    write_file(&workspace.join("prefs.js"), b"// prefs");
+    save_authenticated_profile(
+        &h.state,
+        AccountIdInput {
+            account_id: account_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    std::fs::remove_dir_all(&workspace).unwrap();
+    let err = launch_website(
+        &h.state,
+        LaunchWebsiteInput {
+            account_id: account_id.clone(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "recovery_required");
+    assert!(!workspace.exists());
+    let recovered = begin_website_authentication(
+        &h.state,
+        AccountIdInput {
+            account_id: account_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(recovered.status, "pending");
+    assert_eq!(count(&h.state.pool, "vault_blobs").await, 0);
+}
+
+#[tokio::test]
 async fn session_persistence_disabled_blocks_profile_save_but_allows_fresh_launch() {
     let h = harness().await;
     init_unlocked(&h).await;

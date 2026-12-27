@@ -14,26 +14,29 @@ pub struct FakeBrowserLauncher {
     pub terminated: Mutex<Vec<u32>>,
     pub fail: AtomicBool,
     pub available: bool,
+    name: &'static str,
 }
 
 impl FakeBrowserLauncher {
-    pub fn available() -> Arc<Self> {
+    fn with_name(name: &'static str) -> Arc<Self> {
         Arc::new(Self {
-            calls: Mutex::new(Vec::new()),
-            terminated: Mutex::new(Vec::new()),
-            fail: AtomicBool::new(false),
             available: true,
+            name,
+            ..Self::default()
         })
     }
 
-    /// A launcher that mimics "no Chromium browser installed" and never spawns anything.
+    pub fn available() -> Arc<Self> {
+        Self::with_name("Fake Edge")
+    }
+
+    pub fn firefox() -> Arc<Self> {
+        Self::with_name("Fake Firefox")
+    }
+
+    /// A launcher that mimics "no dedicated browser installed" and never spawns anything.
     pub fn unavailable() -> Arc<Self> {
-        Arc::new(Self {
-            calls: Mutex::new(Vec::new()),
-            terminated: Mutex::new(Vec::new()),
-            fail: AtomicBool::new(false),
-            available: false,
-        })
+        Arc::new(Self::default())
     }
 
     pub fn fail_next(&self) {
@@ -54,7 +57,7 @@ impl BrowserLauncher for FakeBrowserLauncher {
         BrowserInfo {
             available: self.available,
             name: if self.available {
-                Some("Fake Edge".to_string())
+                Some(self.name.to_string())
             } else {
                 None
             },
@@ -68,7 +71,7 @@ impl BrowserLauncher for FakeBrowserLauncher {
 
     fn launch(&self, url: &str, user_data_dir: &Path) -> Result<u32, String> {
         if !self.available {
-            return Err("No Chromium-based browser was found.".to_string());
+            return Err("No dedicated browser was found.".to_string());
         }
         if self.fail.swap(false, Ordering::SeqCst) {
             return Err("The dedicated browser could not be started.".to_string());
