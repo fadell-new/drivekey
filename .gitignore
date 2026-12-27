@@ -7,3 +7,5 @@ src-tauri/gen
 usbkey-data
 *.log
 .vite
+/browsers/
+*.msi
