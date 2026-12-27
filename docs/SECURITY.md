@@ -176,8 +176,9 @@ address space, no protection against a compromised host while unlocked.
   dedicated browser window before saving so the archive reflects flushed profile state.
 - **Firefox profile preferences (`user.js`):** the app rewrites `<workspace>\user.js` before each
   Firefox launch with `browser.startup.page=3` and
-  `browser.sessionstore.privacy_level[_deferred]=1` (restore the previous session and keep
-  session-only cookies for HTTPS sites in the profile), while disabling close prompts and Firefox
+  `browser.sessionstore.privacy_level[_deferred]=0` (restore the previous session and store
+  session-only cookies for all sites, including `Secure` cookies on HTTPS sites; Firefox treats
+  `1` as unencrypted-sites-only and `2` as never), while disabling close prompts and Firefox
   password saving; bundled `distribution\policies.json` disables app updates, telemetry, studies,
   first-run/onboarding pages and password-saving prompts. `user.js` is app-controlled and
   overwritten on every launch.

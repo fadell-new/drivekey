@@ -119,8 +119,9 @@ app reports `usb.monitored = false`.
   `browsers\firefox\firefox.exe` → system Edge/Chrome/Brave/Chromium. Missing all →
   `browser_unavailable`.
 - Launch: Firefox gets `-profile <workspace> -no-remote <url>`; before launch the app rewrites
-  `<workspace>\user.js` (resume previous session, HTTPS sessionstore cookies, no close/default-
-  browser/update/telemetry/password-prompt prefs). Chromium fallback args are unchanged
+  `<workspace>\user.js` (resume previous session, store all session cookies including `Secure`
+  HTTPS ones via `browser.sessionstore.privacy_level[_deferred]=0`, no close/default-browser/
+  update/telemetry/password-prompt prefs). Chromium fallback args are unchanged
   (`--user-data-dir`, `--app`). `distribution\policies.json` disables Firefox updates,
   telemetry, studies, onboarding/first-run pages and password-saving prompts.
 - Firefox PID tracking on Windows: the top-level `firefox.exe` launcher stub creates the real

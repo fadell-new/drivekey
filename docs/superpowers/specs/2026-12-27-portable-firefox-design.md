@@ -110,9 +110,10 @@ explicit save flow unchanged.
 - URL allow-check (`https://` / `http://` only) stays before spawning.
 - Before every Firefox launch, write a `user.js` into the workspace with deterministic prefs:
   skip default-browser/onboarding prompts, disable password saving, disable telemetry/studies,
-  disable update checks, avoid close prompts, and enable session restore so session-only auth
-  cookies in HTTPS sites are preserved by sessionstore. Re-applied on every launch so restored
-  profiles pick up app-controlled prefs.
+  disable update checks, avoid close prompts, and enable session restore with
+  `browser.sessionstore.privacy_level[_deferred]=0` so session-only auth cookies for all sites
+  (including `Secure` HTTPS cookies; `1` means unencrypted-only) are preserved by sessionstore.
+  Re-applied on every launch so restored profiles pick up app-controlled prefs.
 - Process lifecycle: register the spawned PID as today. No new cleanup path unless real testing
   shows Firefox's spawned PID is not the live browser process; then track the instance by its
   unique profile command line without killing unrelated Firefox windows.

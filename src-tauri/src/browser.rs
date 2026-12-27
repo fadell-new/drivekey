@@ -31,8 +31,8 @@ user_pref("browser.aboutwelcome.enabled", false);
 user_pref("browser.shell.checkDefaultBrowser", false);
 user_pref("browser.startup.homepage_override.mstone", "ignore");
 user_pref("browser.startup.page", 3);
-user_pref("browser.sessionstore.privacy_level", 1);
-user_pref("browser.sessionstore.privacy_level_deferred", 1);
+user_pref("browser.sessionstore.privacy_level", 0);
+user_pref("browser.sessionstore.privacy_level_deferred", 0);
 user_pref("browser.sessionstore.resume_from_crash", true);
 user_pref("browser.tabs.warnOnClose", false);
 user_pref("browser.warnOnQuit", false);
@@ -53,17 +53,23 @@ pub trait BrowserLauncher: Send + Sync {
 
 pub struct SystemBrowserLauncher;
 
-/// Classify which launch/profile rules apply to a detected browser. The dedicated-browser DTO
-/// keeps `name` and `path`; the browser kind is derived from those fields so test fakes and real
-/// detections use the same rule.
+/// Classify which launch/profile rules apply to a detected browser. Only the display name and
+/// the executable's file name are inspected — never parent directories, because a Chromium
+/// executable stored under a folder containing "firefox" is still Chromium. `Fake Firefox`
+/// test doubles are classified by name; real detections use `Firefox Portable`/`firefox.exe`.
 pub fn browser_kind_for(info: &BrowserInfo) -> BrowserKind {
-    let combined = format!(
-        "{} {}",
-        info.name.as_deref().unwrap_or_default(),
-        info.path.as_deref().unwrap_or_default()
-    )
-    .to_ascii_lowercase();
-    if combined.contains("firefox") {
+    let name = info
+        .name
+        .as_deref()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let file_name = info
+        .path
+        .as_deref()
+        .and_then(|path| Path::new(path).file_name())
+        .map(|name| name.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if name.contains("firefox") || file_name.contains("firefox") {
         BrowserKind::Firefox
     } else {
         BrowserKind::Chromium
@@ -457,6 +463,22 @@ mod tests {
             browser_kind_for(&info("Google Chrome", r"C:\x\chrome.exe")),
             BrowserKind::Chromium
         );
+        // Parent directory names must not affect browser-family detection: a Chromium
+        // executable stored under a folder containing "firefox" is still Chromium.
+        assert_eq!(
+            browser_kind_for(&info(
+                "Google Chrome",
+                r"C:\Users\firefox\AppData\Local\Google\Chrome\Application\chrome.exe"
+            )),
+            BrowserKind::Chromium
+        );
+        assert_eq!(
+            browser_kind_for(&info(
+                "Dedicated browser",
+                r"C:\Users\firefox\portable\chrome.exe"
+            )),
+            BrowserKind::Chromium
+        );
         assert_eq!(
             browser_kind_for(&BrowserInfo {
                 available: false,
@@ -511,8 +533,8 @@ mod tests {
         assert_eq!(text, FIREFOX_USER_JS);
         for pref in [
             r#"user_pref("browser.startup.page", 3);"#,
-            r#"user_pref("browser.sessionstore.privacy_level", 1);"#,
-            r#"user_pref("browser.sessionstore.privacy_level_deferred", 1);"#,
+            r#"user_pref("browser.sessionstore.privacy_level", 0);"#,
+            r#"user_pref("browser.sessionstore.privacy_level_deferred", 0);"#,
             r#"user_pref("signon.rememberSignons", false);"#,
             r#"user_pref("browser.shell.checkDefaultBrowser", false);"#,
             r#"user_pref("app.update.auto", false);"#,
