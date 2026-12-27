@@ -8,6 +8,8 @@
 **USB KEY Identity Vault** — a cross-platform portable secure browser companion. People register
 websites on their trusted computer, sign in through USB KEY's dedicated browser, and keep
 supported browser profiles and (optionally) credentials encrypted in a Vault on their USB key.
+The dedicated browser prefers a bundled Firefox Portable runtime (Chromium fallback), so a saved
+Firefox profile can be carried to another computer where the provider accepts the session.
 
 ## Users & scene
 
@@ -27,7 +29,8 @@ interface, mouse + keyboard, Thai or English.
 ## Truthfulness constraints (non-negotiable)
 
 - Never claim provider sessions are guaranteed across devices. "Available" means a local
-  encrypted profile was saved — remote session validity is `unknown`.
+  encrypted profile was saved — remote session validity is `unknown`. A saved Firefox profile may
+  keep a session on another computer, but the provider may still require MFA or other verification.
 - Passkeys are never exported; USB KEY only opens the dedicated browser.
 - No cookie extraction from unrelated browsers, no MFA bypass, no silent autofill/submission.
 - Secrets never travel back to the frontend; credential hand-off is an explicit, re-authenticated

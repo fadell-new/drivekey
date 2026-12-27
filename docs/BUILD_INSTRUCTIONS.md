@@ -11,7 +11,9 @@ Targets: Windows 10/11 (primary, verified here), macOS 12+, Linux desktop distro
 | Tauri CLI v2 | `@tauri-apps/cli` devDependency (npm) | Invoked with `npm run tauri …` |
 | Platform build tools | Windows: MSVC Build Tools + Windows SDK; macOS: Xcode CLT; Linux: `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `patchelf`, `build-essential` | Tauri 2 requirements |
 | WebView2 Runtime | Windows 10/11 | Preinstalled on Windows 11 |
-| Chromium-based browser | Microsoft Edge / Google Chrome / Brave / Chromium | Required at runtime for dedicated browser sessions |
+| Chromium-based browser (fallback) | Microsoft Edge / Google Chrome / Brave / Chromium | Required only when bundled Firefox Portable is absent |
+| 7-Zip (setup only) | 26.02 here; `7z.exe` on PATH or standard install | Needed by `scripts/portable-firefox/setup.ps1` to extract the hash-verified Firefox MSI without admin rights; pass `-SevenZipPath` if non-standard |
+| Firefox Portable runtime | Official Firefox 162.0.2 extracted at `<exe dir>\browsers\firefox` | Preferred dedicated browser; set up with the script below (not committed to git) |
 | SQLite | Bundled through `sqlx` (`libsqlite3-sys`) | No system SQLite needed |
 
 ## 2. Install dependencies
@@ -34,7 +36,7 @@ Environment overrides:
 | Variable | Purpose |
 |---|---|
 | `USBKEY_DATA_DIR` | Absolute path for the portable data folder (default: `<exe dir>\usbkey-data`, fallback OS app-data dir) |
-| `USBKEY_BROWSER_PATH` | Explicit Chromium-based browser executable |
+| `USBKEY_BROWSER_PATH` | Explicit browser executable (Firefox or Chromium-based); authoritative — missing path reports unavailable instead of falling back |
 | `USBKEY_USB_ROOT` | Volume root / mount point monitored for USB removal (e.g. `E:\`, `/media/user/USBKEY`) |
 
 ## 4. Verification commands (run all before shipping)
@@ -102,11 +104,45 @@ system drive (`%SystemDrive%`, usually `C:`). Override with `USBKEY_USB_ROOT=E:\
 point on Linux/macOS). Installed builds on the fixed system drive are not USB-monitored and the
 app reports `usb.monitored = false`.
 
+## 7c. Portable Firefox runtime (Windows)
+
+- Runtime path: `<exe dir>\browsers\firefox\firefox.exe` (USB layout:
+  `E:\USBKEY\browsers\firefox\firefox.exe`). The runtime is **not** committed to git.
+- Setup: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\portable-firefox\setup.ps1 -TargetDir E:\USBKEY\browsers\firefox`
+  (add `-MsiPath <file>` to reuse a cached MSI). The script verifies Firefox 162.0.2's pinned
+  SHA-256, requires 7-Zip (`7z.exe`, or `-SevenZipPath`), extracts the embedded
+  `Binary.WrappedExe` from the verified MSI, runs Mozilla's `/ExtractDir` extraction-only mode,
+  copies the `core` runtime, writes `distribution\policies.json`, and verifies `firefox.exe` and
+  `application.ini`. It needs no admin rights and does not install Firefox system-wide.
+  (`msiexec /a` copies only the wrapper MSI; `msiexec /i EXTRACT_DIR=...` needs elevation.)
+- Detection order: `USBKEY_BROWSER_PATH` when set (authoritative) → bundled
+  `browsers\firefox\firefox.exe` → system Edge/Chrome/Brave/Chromium. Missing all →
+  `browser_unavailable`.
+- Launch: Firefox gets `-profile <workspace> -no-remote <url>`; before launch the app rewrites
+  `<workspace>\user.js` (resume previous session, HTTPS sessionstore cookies, no close/default-
+  browser/update/telemetry/password-prompt prefs). Chromium fallback args are unchanged
+  (`--user-data-dir`, `--app`). `distribution\policies.json` disables Firefox updates,
+  telemetry, studies, onboarding/first-run pages and password-saving prompts.
+- Updates: pinned/manual. Change version/hash/URLs in `setup.ps1` and rerun with `-Force`.
+  Auto-update stays disabled.
+- Profile archives: Firefox caches and lock artifacts (`cache2`, `startupCache`, `crashes`,
+  `minidumps`, `saved-telemetry-pings`, `shader-cache`, `thumbnails`; root
+  `parent.lock`/`.parentlock`/`lock`) are skipped/refused like Chromium markers. Restoring
+  requires the saved profile family to match the active browser (`cookies.sqlite`/`prefs.js`/
+  `key4.db` for Firefox; `Local State`/`Default` for Chromium); mismatches return
+  `recovery_required` and are discarded by Re-authenticate.
+
 ## 8. Runtime requirements & known build issues
 
-- A Chromium-based browser is required for browser sessions/passkey/manual launch; if none is
-  found the backend returns `browser_unavailable` and the UI explains what to install.
-- The dedicated browser uses `--user-data-dir=<workspace>` and `--app=<url>`; it is a normal
-  browser window with a separate profile, not an embedded engine.
+- A dedicated browser is required for browser sessions/passkey/manual launch: bundled Firefox
+  Portable (preferred) or a Chromium-based fallback; if none is found the backend returns
+  `browser_unavailable` and the UI explains what to install/set up.
+- The dedicated browser is a normal external browser window with a separate profile, not an
+  embedded engine: Firefox uses `-profile <workspace> -no-remote <url>`; Chromium uses
+  `--user-data-dir=<workspace> --app=<url>`.
 - On Windows, closing the dedicated browser window before pressing **Save profile** avoids
-  `profile_in_use` errors from locked profile files.
+  `profile_in_use` errors from locked profile files (Chromium root markers; Firefox
+  `parent.lock`/`.parentlock`/`lock`).
+- Profiles saved by one browser family are rejected under another (`recovery_required`); the
+  user re-authenticates in the active browser. Providers may still require verification when a
+  Firefox profile is restored on another computer.

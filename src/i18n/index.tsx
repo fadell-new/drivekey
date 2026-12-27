@@ -253,10 +253,11 @@ export const en = {
     'Open the site and sign in yourself each time. No secret is stored.',
   'add.auth.browser_session.panelTitle': 'Dedicated browser session',
   'add.auth.browser_session.panelBody':
-    'USB KEY opens the site in a separate Chromium-based browser profile. You sign in directly with the provider — USB KEY never sees the password, never extracts cookies from other browsers, and never bypasses MFA or device trust.',
+    'USB KEY opens the site in a separate dedicated browser profile, using the bundled Firefox Portable runtime when present and falling back to a Chromium-based browser otherwise. You sign in directly with the provider — USB KEY never sees the password, never extracts cookies from other browsers, and never bypasses MFA or device trust.',
   'add.auth.browser_session.point1': 'Dedicated profile per account, separate from your everyday browser',
   'add.auth.browser_session.point2': 'Saved as an AES-256-GCM encrypted archive in the Vault',
-  'add.auth.browser_session.point3': 'Provider session rules still apply on other computers',
+  'add.auth.browser_session.point3':
+    'Provider session rules still apply on other computers: a saved Firefox profile may keep you signed in where the provider allows it, but the provider may still ask you to verify.',
   'add.auth.credential_manager.panelTitle': 'Encrypted credential',
   'add.auth.credential_manager.panelBody':
     'The password is write-only from this form and is sealed in the Vault. It is never returned to the interface, logged, or submitted automatically.',
@@ -528,7 +529,7 @@ export const en = {
   'dashboard.attention.emergency':
     'Emergency lock is active — unlock with your master password to resume.',
   'dashboard.attention.browser':
-    'No Chromium-based browser detected — the dedicated browser cannot launch.',
+    'No Firefox Portable or Chromium-based browser detected — the dedicated browser cannot launch.',
   'dashboard.attention.unavailable':
     '{count} saved profile(s) were reported unavailable and need re-authentication.',
   'dashboard.recent.title': 'Registered websites',
@@ -553,7 +554,7 @@ export const en = {
   'security.browser.available':
     '{name} was found. USB KEY launches it with a separate profile directory per account.',
   'security.browser.missing':
-    'No Chromium-based browser found. Install Edge, Chrome, Brave or Chromium, or set USBKEY_BROWSER_PATH.',
+    'No Firefox Portable or Chromium-based browser found. Set up Firefox Portable in the browsers/firefox folder next to usb-key.exe, install Edge, Chrome, Brave or Chromium, or set USBKEY_BROWSER_PATH.',
   'security.threats.title': 'Threat model & limitations',
   'security.threats.item1':
     'No MFA bypass: USB KEY opens the real website; the provider’s MFA and device-trust checks still apply.',
@@ -620,11 +621,11 @@ export const en = {
   'errors.invalid_master_password': 'That master password is not correct.',
   'errors.weak_master_password': 'Master password must be at least 10 characters.',
   'errors.recovery_required':
-    'Stored Vault data could not be decrypted. It may be corrupted or belong to another account. Re-authenticate to create a new encrypted copy.',
+    'Stored Vault data could not be used. It may be corrupted, belong to another account, or be a browser profile created by a different browser. Re-authenticate to create a new encrypted copy.',
   'errors.usb_disconnected':
     'The USB key has been disconnected. Reconnect it and unlock the Vault.',
   'errors.browser_unavailable':
-    'No Chromium-based browser (Edge, Chrome, Brave or Chromium) was found. Install one or set USBKEY_BROWSER_PATH.',
+    'No dedicated browser was found. Set up Firefox Portable in the browsers/firefox folder next to usb-key.exe, install Edge, Chrome, Brave or Chromium, or set USBKEY_BROWSER_PATH.',
   'errors.launch_failed': 'The dedicated browser could not be started.',
   'errors.authentication_required':
     'Start authentication in the dedicated browser first, then close it and save the profile.',
@@ -919,11 +920,12 @@ export const th: Record<I18nKey, string> = {
   'add.auth.manual.desc': 'เปิดเว็บและเข้าสู่ระบบเองทุกครั้ง ไม่มีการเก็บข้อมูลลับ',
   'add.auth.browser_session.panelTitle': 'เซสชันในเบราว์เซอร์เฉพาะ',
   'add.auth.browser_session.panelBody':
-    'USB KEY จะเปิดเว็บไซต์ในโปรไฟล์เบราว์เซอร์แบบ Chromium แยกต่างหาก คุณเข้าสู่ระบบกับผู้ให้บริการโดยตรง USB KEY ไม่เคยเห็นรหัสผ่าน ไม่ดึงคุกกี้จากเบราว์เซอร์อื่น และไม่ข้าม MFA หรือการตรวจสอบอุปกรณ์',
+    'USB KEY จะเปิดเว็บไซต์ในโปรไฟล์เบราว์เซอร์เฉพาะแยกต่างหาก โดยใช้ Firefox Portable ที่มาพร้อมแอปเมื่อมี และจะใช้เบราว์เซอร์แบบ Chromium แทนเมื่อไม่มี คุณเข้าสู่ระบบกับผู้ให้บริการโดยตรง USB KEY ไม่เคยเห็นรหัสผ่าน ไม่ดึงคุกกี้จากเบราว์เซอร์อื่น และไม่ข้าม MFA หรือการตรวจสอบอุปกรณ์',
   'add.auth.browser_session.point1':
     'โปรไฟล์แยกต่อบัญชี ไม่ปะปนกับเบราว์เซอร์ประจำวันของคุณ',
   'add.auth.browser_session.point2': 'บันทึกเป็นไฟล์เข้ารหัส AES-256-GCM ในห้องนิรภัย',
-  'add.auth.browser_session.point3': 'กฎเซสชันของผู้ให้บริการยังมีผลบนคอมพิวเตอร์เครื่องอื่น',
+  'add.auth.browser_session.point3':
+    'กฎเซสชันของผู้ให้บริการยังมีผลบนคอมพิวเตอร์เครื่องอื่น: โปรไฟล์ Firefox ที่บันทึกไว้อาจทำให้ยังล็อกอินอยู่ได้หากผู้ให้บริการยอมรับ แต่ผู้ให้บริการอาจยังขอให้ยืนยันตัวตน',
   'add.auth.credential_manager.panelTitle': 'รหัสผ่านแบบเข้ารหัส',
   'add.auth.credential_manager.panelBody':
     'รหัสผ่านในฟอร์มนี้เป็นแบบเขียนครั้งเดียวและถูกผนึกในห้องนิรภัย ไม่มีการส่งกลับมายังอินเทอร์เฟซ ไม่บันทึกล็อก และไม่ส่งอัตโนมัติ',
@@ -1200,7 +1202,7 @@ export const th: Record<I18nKey, string> = {
   'dashboard.attention.emergency':
     'โหมดล็อกฉุกเฉินทำงานอยู่ — ปลดล็อกด้วยรหัสผ่านหลักเพื่อใช้งานต่อ',
   'dashboard.attention.browser':
-    'ไม่พบเบราว์เซอร์แบบ Chromium — ไม่สามารถเปิดเบราว์เซอร์เฉพาะได้',
+    'ไม่พบ Firefox Portable หรือเบราว์เซอร์แบบ Chromium — ไม่สามารถเปิดเบราว์เซอร์เฉพาะได้',
   'dashboard.attention.unavailable':
     'มีโปรไฟล์ที่บันทึกไว้ {count} รายการถูกระบุว่าใช้ไม่ได้ ต้องยืนยันตัวตนใหม่',
   'dashboard.recent.title': 'เว็บไซต์ที่ลงทะเบียน',
@@ -1225,7 +1227,7 @@ export const th: Record<I18nKey, string> = {
   'security.browser.available':
     'พบ {name} แล้ว USB KEY จะเปิดด้วยโฟลเดอร์โปรไฟล์แยกต่อบัญชี',
   'security.browser.missing':
-    'ไม่พบเบราว์เซอร์แบบ Chromium ติดตั้ง Edge, Chrome, Brave หรือ Chromium หรือตั้งค่า USBKEY_BROWSER_PATH',
+    'ไม่พบ Firefox Portable หรือเบราว์เซอร์แบบ Chromium วาง Firefox Portable ไว้ในโฟลเดอร์ browsers/firefox ข้าง usb-key.exe ติดตั้ง Edge, Chrome, Brave หรือ Chromium หรือตั้งค่า USBKEY_BROWSER_PATH',
   'security.threats.title': 'แบบจำลองภัยคุกคามและข้อจำกัด',
   'security.threats.item1':
     'ไม่มีการข้าม MFA: USB KEY เปิดเว็บไซต์จริง การตรวจสอบ MFA และความน่าเชื่อถือของอุปกรณ์ของผู้ให้บริการยังมีผลตามเดิม',
@@ -1291,10 +1293,10 @@ export const th: Record<I18nKey, string> = {
   'errors.invalid_master_password': 'รหัสผ่านหลักไม่ถูกต้อง',
   'errors.weak_master_password': 'รหัสผ่านหลักต้องมีอย่างน้อย 10 ตัวอักษร',
   'errors.recovery_required':
-    'ไม่สามารถถอดรหัสข้อมูลในห้องนิรภัยได้ ข้อมูลอาจเสียหายหรือเป็นของบัญชีอื่น กรุณายืนยันตัวตนใหม่เพื่อสร้างสำเนาที่เข้ารหัสใหม่',
+    'ไม่สามารถใช้ข้อมูลในห้องนิรภัยได้ ข้อมูลอาจเสียหาย เป็นของบัญชีอื่น หรือเป็นโปรไฟล์ที่สร้างจากเบราว์เซอร์อื่น กรุณายืนยันตัวตนใหม่เพื่อสร้างสำเนาที่เข้ารหัสใหม่',
   'errors.usb_disconnected': 'แฟลชไดรฟ์ถูกถอดออก เชื่อมต่ออีกครั้งและปลดล็อกห้องนิรภัย',
   'errors.browser_unavailable':
-    'ไม่พบเบราว์เซอร์แบบ Chromium (Edge, Chrome, Brave หรือ Chromium) ติดตั้งหรือตั้งค่า USBKEY_BROWSER_PATH',
+    'ไม่พบเบราว์เซอร์เฉพาะ วาง Firefox Portable ไว้ในโฟลเดอร์ browsers/firefox ข้าง usb-key.exe ติดตั้ง Edge, Chrome, Brave หรือ Chromium หรือตั้งค่า USBKEY_BROWSER_PATH',
   'errors.launch_failed': 'ไม่สามารถเริ่มเบราว์เซอร์เฉพาะได้',
   'errors.authentication_required':
     'เริ่มการยืนยันตัวตนในเบราว์เซอร์เฉพาะก่อน ปิดหน้าต่าง แล้วจึงบันทึกโปรไฟล์',

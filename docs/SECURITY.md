@@ -27,7 +27,7 @@ it relies on. This is a defensive design document, not a penetration-test report
                                 |                                                       |
                                 +------------------> [SQLite: metadata + ciphertext only]
                                                             |
-                                          [Dedicated Chromium browser process]
+                                          [Dedicated browser: Firefox Portable or Chromium fallback]
                                           (separate --user-data-dir per account)
 ```
 
@@ -93,9 +93,9 @@ address space, no protection against a compromised host while unlocked.
     covered by unit tests.
   - **Enforcement scope (important):** allowlist/redirect validation is a backend policy API used
     when USB KEY validates a navigation/redirect target. The dedicated browser is an external
-    Chromium process that performs its own redirect handling, so this policy does **not** block
-    redirects inside that browser at runtime. The UI labels the allowlist accordingly and the
-    Security page documents this limitation.
+    browser process (Firefox Portable or Chromium fallback) that performs its own redirect
+    handling, so this policy does **not** block redirects inside that browser at runtime. The UI
+    labels the allowlist accordingly and the Security page documents this limitation.
   - Allowlist entries are hostname-based; ports are not part of allowlist entries. Wildcards on
     shared hosting suffixes (e.g. `*.github.io`) would trust every tenant — avoid them or prefer
     exact hostnames.
@@ -116,7 +116,7 @@ address space, no protection against a compromised host while unlocked.
 
 | Method | Backend behaviour | Secrets stored? |
 |---|---|---|
-| Browser session | Launches dedicated Chromium profile (`--app=<url> --user-data-dir=<workspace>`); profile archive sealed in Vault on explicit Save. | Only the encrypted profile archive |
+| Browser session | Launches a dedicated browser profile: bundled Firefox Portable with `-profile <workspace> -no-remote <url>` and rewritten `user.js` (preferred), or Chromium fallback with `--user-data-dir=<workspace> --app=<url>`; profile archive sealed in Vault on explicit Save. | Only the encrypted profile archive |
 | Credential manager | Password write-only in form → AES-GCM sealed row. Hand-off = explicit, re-authenticated clipboard copy on exact registered origin; never auto-fills/submits. | Encrypted password |
 | Passkey / WebAuthn | No WebAuthn implementation in USB KEY. Opens the dedicated browser; the OS/hardware authenticator performs the ceremony. No key material touched. | None |
 | Manual | Opens dedicated browser; no secret handling. | None |
@@ -125,6 +125,16 @@ address space, no protection against a compromised host while unlocked.
 - **Saved profiles ≠ valid remote session.** Availability is local knowledge only
   (`unknown`, `pending`, `available`, `unavailable`, `expired`); `provider_session_validity` is
   always `"unknown"`, and no expiry timestamp is invented.
+- **Cross-computer Firefox profile reuse.** Firefox keeps cookies (`cookies.sqlite`), NSS key
+  material (`key4.db`) and sessionstore data inside the profile, so a saved Firefox profile can be
+  restored on another Windows computer and may remain signed in **where the provider accepts the
+  session**. Chromium cookies are bound to the Windows user/machine (DPAPI / App-Bound Encryption)
+  and generally do not carry over. USB KEY never bypasses MFA, device binding, IP/risk checks or
+  passkey requirements; providers may still demand verification.
+- **Browser-family matching.** A saved profile is restored only under the same browser family
+  (Firefox markers `cookies.sqlite`/`prefs.js`/`key4.db`; Chromium markers `Local State`/`Default`).
+  A mismatch removes the workspace and returns `recovery_required`; Re-authenticate discards the
+  old encrypted profile and creates a fresh one in the active browser.
 - **Credential hand-off** (`copy_credential_to_clipboard`):
   1. USB connected, Vault unlocked.
   2. Account is Credential Manager, `disable_autofill` is false, and the registered origin is
@@ -149,8 +159,11 @@ address space, no protection against a compromised host while unlocked.
 - Collection skips cache dirs (`Cache`, `Code Cache`, `GPUCache`, `ShaderCache`, `GrShaderCache`,
   `GraphiteDawnCache`, `DawnCache`, `DawnGraphiteCache`, `DawnWebGPUCache`, `Crashpad`,
   `BrowserMetrics`, `component_crx_cache`, `extensions_crx_cache`, `Safe Browsing`,
-  `Subresource Filter`), transient lock files (`SingletonLock`, `SingletonCookie`,
-  `SingletonSocket`, `lockfile`, `LOCK`, `LOCK.old`), and symlinks.
+  `Subresource Filter`, plus Firefox `cache2`, `startupCache`, `crashes`, `minidumps`,
+  `saved-telemetry-pings`, `shader-cache`, `thumbnails`), transient lock files (Chromium
+  `SingletonLock`, `SingletonCookie`, `SingletonSocket`, `lockfile`, `LOCK`, `LOCK.old`; Firefox
+  `parent.lock`, `.parentlock`, `lock`), and symlinks. Firefox `cookies.sqlite`, `prefs.js`,
+  `sessionstore.jsonlz4`, `key4.db`, `logins.json` and `storage/` are kept.
 - Limits: 20,000 files, 512 MB raw archive, 2,048-char paths. Unreadable files return
   `profile_in_use` / `profile_read_failed` rather than silently saving a partial profile.
 - **Path traversal defense:** archive paths must be relative, `/`-separated, no `.`/`..`/empty
@@ -158,9 +171,21 @@ address space, no protection against a compromised host while unlocked.
   (`CON`, `PRN`, `AUX`, `NUL`, `COM1-9`, `LPT1-9`). Duplicate paths are rejected.
   Restore validates every entry before writing; on failure it removes the workspace.
 - **In-use lock markers:** a root Chromium lock marker (`lockfile`, `SingletonLock`,
-  `SingletonCookie`, `SingletonSocket`) makes `save_authenticated_profile` fail with
-  `profile_in_use`; the user must close the dedicated browser window before saving so the archive
-  reflects flushed profile state.
+  `SingletonCookie`, `SingletonSocket`) or Firefox lock marker (`parent.lock`, `.parentlock`,
+  `lock`) makes `save_authenticated_profile` fail with `profile_in_use`; the user must close the
+  dedicated browser window before saving so the archive reflects flushed profile state.
+- **Firefox profile preferences (`user.js`):** the app rewrites `<workspace>\user.js` before each
+  Firefox launch with `browser.startup.page=3` and
+  `browser.sessionstore.privacy_level[_deferred]=1` (restore the previous session and keep
+  session-only cookies for HTTPS sites in the profile), while disabling close prompts and Firefox
+  password saving; bundled `distribution\policies.json` disables app updates, telemetry, studies,
+  first-run/onboarding pages and password-saving prompts. `user.js` is app-controlled and
+  overwritten on every launch.
+- **Browser-family guard:** after `materialize_profile`, the restored workspace must contain
+  markers of the active browser family (Firefox: `cookies.sqlite`, `prefs.js` or `key4.db`;
+  Chromium: `Local State` or `Default/`). Ambiguous, unmarked or mismatched workspaces are removed
+  and fail with `recovery_required`; the explicit Re-authenticate flow discards the saved blob and
+  starts fresh.
 - Workspace directory names are account UUIDs validated to `[A-Za-z0-9-]{1,64}`.
 - **Recovery flow:** tampered/corrupted profile → `launch_website` returns `recovery_required`;
   explicit `begin_website_authentication` discards the unreadable blob, clears the association,
@@ -203,7 +228,7 @@ address space, no protection against a compromised host while unlocked.
 | Stolen/lost USB drive | Argon2id + AES-256-GCM for credentials/profiles | Metadata visible; offline password guessing possible if master password is weak (Argon2id slows it) |
 | Malware/keylogger on host | None while unlocked | Can capture password, clipboard, decrypted workspace; documented |
 | Phishing site / lookalike domain | Exact-origin checks, homograph rejection, allowlist label boundaries, no silent submit | User can still register a malicious site they deliberately type; preview warns identity not proven |
-| Session token/cookie theft | No extraction from everyday browser; profile encrypted at rest; workspace wiped on lock/exit | Live browser profile in plaintext while open; provider-side cookies may be copied by host malware |
+| Session token/cookie theft | No extraction from everyday browser; profile encrypted at rest; workspace wiped on lock/exit | Live browser profile is plaintext while open; host malware/keyloggers on a shared computer can capture the master password, cookies or workspace. Firefox profiles are intentionally portable across PCs where the provider accepts the session; this is not MFA/device-trust protection |
 | Tampered DB / swapped blobs | AES-GCM auth tag + AAD binding; `recovery_required`; safe re-auth recovery | Metadata can be altered (e.g. rename site); no metadata MAC |
 | Open redirect / subdomain confusion | `validate_redirect_target`, exact-origin, strict wildcard | Policy API not enforced inside the external browser's own navigation; use for USB KEY-validated flows only |
 | Duplicate account/site confusion | Unique constraints + service checks + DB triggers | Account identity uniqueness is ASCII case-insensitive (`lower()`); non-ASCII case variants are not folded |
@@ -222,10 +247,18 @@ address space, no protection against a compromised host while unlocked.
 2. **Passkeys are not implemented by USB KEY** and are never exported; compatibility depends on
    each computer's OS/browser/hardware authenticator.
 3. **Remote session validity is unknown.** “Profile saved locally” ≠ “still signed in at the
-   provider”. No provider APIs are called and no expiry timestamps are fabricated.
-4. **Dedicated browser is an external Chromium-based browser process** launched with a private
-   `--user-data-dir`; it is not a bundled engine and requires Edge/Chrome/Brave/Chromium installed
-   (overridable with `USBKEY_BROWSER_PATH`).
+   provider”. A restored Firefox profile on another computer may remain signed in if the provider
+   accepts the session, but it may also be rejected or trigger MFA/email/phone verification. No
+   provider APIs are called and no expiry timestamps are fabricated.
+4. **Dedicated browser is an external Firefox Portable or Chromium-based browser process**, not an
+   embedded engine. Firefox is preferred from `<exe dir>\browsers\firefox\firefox.exe` (pinned
+   official Firefox 162.0.2, MPL-2.0, auto-update disabled; manual updates via the setup script
+   needing 7-Zip, with no admin rights and no system install); Chromium fallback requires
+   Edge/Chrome/Brave/Chromium installed. `USBKEY_BROWSER_PATH` overrides detection and is
+   authoritative. Firefox and Chromium saved profiles are not interchangeable; switching browser
+   families returns `recovery_required` and requires re-authentication. Cross-computer session
+   acceptance by real providers and classroom-PC policies blocking removable-drive executables
+   are not verified by automated tests.
 5. **Plaintext workspace while in use** in the OS temp directory; it is swept at startup and on
    lock/emergency/disconnect. The per-website `clear_workspace_on_exit=false` setting leaves its
    workspace in temp after exit only until the next startup sweep or lock.

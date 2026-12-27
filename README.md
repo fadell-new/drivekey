@@ -22,7 +22,7 @@ with.
   description with counter, duplicate detection, per-field errors shown on blur and submit.
 - **Account configuration** — display name, username/email label, optional description, account
   colour + icon pickers, four authentication methods with dedicated panels:
-  - *Browser session* — dedicated Chromium-based browser profile, encrypted archive in the Vault;
+  - *Browser session* — dedicated browser profile (bundled Firefox Portable preferred, Chromium fallback), encrypted archive in the Vault;
   - *Credential manager* — write-only password field with strength meter; encryption only while
     unlocked; Vault unlock CTA when locked;
   - *Passkey / WebAuthn* — honest compatibility explanation; no key material touched;
@@ -74,15 +74,21 @@ with.
 - **Vault lifecycle**: in-memory zeroizing key; lock, emergency lock, USB disconnect, and exit
   wipe pending auth + workspaces; a 2-second USB volume monitor locks everything when the drive
   disappears.
-- **Dedicated browser**: launches Edge/Chrome/Brave/Chromium with `--user-data-dir=<workspace>`
-  and `--app=<url>`, or returns an explicit `browser_unavailable` error. Workspaces live under
-  the OS temp directory (`<temp>/usbkey-workspaces/<account-id>/`), never on the USB volume.
-  Each launched browser PID is tracked; locks/emergency lock/USB disconnect terminate those
-  processes (`taskkill /T /F` on Windows, `kill -TERM` elsewhere), retry workspace removal and
-  return `wipe_failed` rather than claiming success. Saving while a Chromium root lock marker is
-  present returns `profile_in_use`. Profiles are archived (caches/locks skipped), encrypted into
-  `vault_blobs`, restored on launch, and swept at startup/lock/exit default. Corrupted profiles
-  fail closed with `recovery_required` and are cleanly discarded during re-authentication.
+- **Dedicated browser**: prefers the bundled Firefox Portable at
+  `<exe dir>\browsers\firefox\firefox.exe`; `USBKEY_BROWSER_PATH` overrides detection
+  (authoritative, no silent fallback if missing); otherwise falls back to Edge/Chrome/Brave/
+  Chromium, or returns an explicit `browser_unavailable` error. Firefox launches with
+  `-profile <workspace> -no-remote <url>` and a rewritten `user.js` (session restore, no prompts/
+  updates/telemetry); Chromium launches with `--user-data-dir=<workspace> --app=<url>`. Workspaces
+  live under the OS temp directory (`<temp>/usbkey-workspaces/<account-id>/`), never on the USB
+  volume. Each launched browser PID is tracked; locks/emergency lock/USB disconnect terminate
+  those processes (`taskkill /T /F` on Windows, `kill -TERM` elsewhere), retry workspace removal
+  and return `wipe_failed` rather than claiming success. Saving while a Chromium or Firefox root
+  lock marker (`lockfile`/`Singleton*`, `parent.lock`/`.parentlock`/`lock`) is present returns
+  `profile_in_use`. Profiles are archived (both browsers' caches/lock artifacts skipped),
+  encrypted into `vault_blobs`, restored on launch only when the profile family matches the
+  current browser, and swept at startup/lock/exit default. Corrupted, mixed or cross-browser
+  profiles fail closed with `recovery_required` and are cleanly discarded during re-authentication.
 - **Credential hand-off**: exact-origin check + HTTPS-only + mandatory master-password
   re-authentication by default + explicit clipboard copy; the copied secret is forgotten/cleared
   on lock, emergency lock, USB disconnect and exit, and auto-clears after 30 s if unchanged.
@@ -125,6 +131,7 @@ E:\DATA
 ├─ PRODUCT.md, DESIGN.md             Product context + design direction
 ├─ scripts/
 │  ├─ gen-icons.mjs                 Deterministic brand icon generator
+│  ├─ portable-firefox/             Pinned Firefox 162.0.2 runtime setup (USB key, not git)
 │  └─ usbkey-autostart/             Optional Windows Startup watcher (auto-launch on USB insert)
 └─ package.json, vite.config.ts, tsconfig.json, tailwind.config.js, eslint.config.js
 ```
@@ -140,7 +147,8 @@ cd src-tauri; cargo test   # Rust unit + feature tests
 
 Full prerequisites, cross-platform notes and build commands: [`docs/BUILD_INSTRUCTIONS.md`](docs/BUILD_INSTRUCTIONS.md).
 
-Environment overrides: `USBKEY_DATA_DIR`, `USBKEY_BROWSER_PATH`, `USBKEY_USB_ROOT`.
+Environment overrides: `USBKEY_DATA_DIR`, `USBKEY_BROWSER_PATH` (explicit Firefox or
+Chromium-based executable; authoritative if set), `USBKEY_USB_ROOT`.
 Default data dir: `usbkey-data` next to the executable (portable) or OS app-data dir.
 
 ### How sign-in works (important)
@@ -148,13 +156,48 @@ Default data dir: `usbkey-data` next to the executable (portable) or OS app-data
 - **Browser session** does **not** log you in automatically and the username/email field is only
   a label. Click **Launch** → sign in to the site yourself inside the dedicated browser window
   that opens → **close that browser window** → open **Sessions** → **Save profile**. The encrypted
-  profile is then stored in the Vault and restored on later launches (same PC; some providers may
-  still ask for verification). If the browser window is still open, Save profile refuses with
-  `profile_in_use` on purpose.
+  profile is then stored in the Vault and restored on later launches. With Firefox Portable, a
+  saved profile may also keep you signed in on another computer where the provider accepts the
+  session; some providers may still ask for verification. If the browser window is still open,
+  Save profile refuses with `profile_in_use` on purpose.
 - **Credential manager** never auto-fills or auto-submits. After saving, open **Sessions** →
   **Copy password** → re-enter your master password → paste it into the sign-in page yourself.
 - **Passkey** stays in your OS/hardware authenticator; USB KEY only opens the dedicated browser.
 - **Manual** stores nothing; you type credentials each time.
+
+### Portable Firefox for school/shared computers
+
+Goal: plug the USB key into a classroom PC, unlock the Vault, and open your AI sites already
+signed in — without typing site passwords on the shared computer or bringing a phone for MFA.
+
+1. **One-time setup:** run the setup script from this repo (already applied to this USB key):
+   `powershell -NoProfile -ExecutionPolicy Bypass -File "E:\DATA\scripts\portable-firefox\setup.ps1" -TargetDir "E:\USBKEY\browsers\firefox"`.
+   It requires 7-Zip installed (or `-SevenZipPath`), verifies the pinned official Firefox 162.0.2
+   MSI, extracts the runtime into `E:\USBKEY\browsers\firefox` without installing anything
+   system-wide or needing admin rights, and adds `distribution\policies.json`. See
+   [`scripts/portable-firefox/README.md`](scripts/portable-firefox/README.md) for update steps.
+2. **On your trusted/home PC:** open USB KEY → unlock the Vault → register the site with
+   **Browser session** → **Launch** (or **Re-authenticate**) → sign in inside the Firefox
+   Portable window → close that window → **Sessions → Save profile**. Save again after any later
+   re-login.
+3. **On the classroom PC:** run `usb-key.exe` from the USB key → unlock the Vault → **Sessions →
+   Launch**. The saved profile is decrypted into that PC's temp workspace for the browser session.
+4. **What to expect**
+   - Firefox keeps its cookie store inside the profile, unlike Chrome/Edge cookies that are
+     machine-bound on Windows. A saved Firefox profile can therefore be restored on another PC
+     and may remain logged in **if the provider accepts the session**.
+   - **Not guaranteed:** providers may still require MFA, email/phone verification, or reject a
+     new device/IP. USB KEY never bypasses MFA or device trust.
+   - The USB KEY master password is still required to unlock the Vault before launch.
+   - The profile is plaintext in the host's temp folder while the browser is open; lock/exit/USB
+     removal wipes it. Shared PCs can be compromised by keyloggers/malware — this is a
+     data-at-rest vault, not protection against an infected host.
+   - Classroom PCs may block executables from removable drives by policy.
+   - Firefox updates are disabled; update by changing the pinned version/hash in `setup.ps1` and
+     rerunning with `-Force`.
+   - Profiles saved earlier with Chrome/Edge must be re-authenticated once in Firefox
+     (`recovery_required`); the reverse applies if the Firefox bundle is missing and Chromium is
+     used instead.
 
 ### Troubleshooting
 
@@ -200,9 +243,12 @@ plug-in auto-launch on this PC.
 
 ### Known limitations (full list in `docs/SECURITY.md` §9)
 1. Metadata (site names, URLs, account labels, settings, timestamps) is plaintext SQLite.
-2. Provider session validity is unknown; a saved profile may still require sign-in elsewhere.
+2. Provider session validity is unknown; a saved Firefox profile can be restored on another PC
+   but the provider may still require verification or reject the session.
 3. Passkeys stay in the OS/hardware authenticator; USB KEY doesn't implement WebAuthn itself.
-4. Dedicated browser is an external Chromium browser with a private `--user-data-dir`.
+4. Dedicated browser prefers bundled Firefox Portable 162.0.2 (pinned, manual updates, profile
+   format separate from Chromium) and falls back to an external Chromium-based browser with a
+   private `--user-data-dir`; switching browser families requires re-authentication.
 5. Workspace profile files are plaintext in the OS temp directory while the browser is open;
    startup/lock/emergency/USB-disconnect clean them up (a crash is swept on next launch).
 6. Credential hand-off is clipboard-only (no in-browser autofill extension); the clipboard is
@@ -231,9 +277,10 @@ plug-in auto-launch on this PC.
   DB trigger; account lifecycle & credential replacement; Vault KDF/encryption round-trips, AAD
   binding, tamper detection, lock lifecycle, tampered KDF-cost rejection; credential isolation,
   exact-origin/re-auth/autofill/HTTP-origin/disable/clipboard behavior, clipboard clear on lock
-  and 1 s auto-clear timer; session metadata; browser profile seal/restore/skip-caches/lock-marker
-  refusal/tamper/recovery; archive traversal, case-fold & Windows device-name rejection; USB
-  disconnect/emergency lock/browser termination/workspace cleanup, startup sweep & pending reset;
+  and 1 s auto-clear timer; session metadata; Chromium and Firefox browser profile
+  seal/restore/skip-caches/lock-marker refusal/browser-mismatch recovery/tamper; Firefox launch
+  args, detection precedence and `user.js`; archive traversal, case-fold & Windows device-name
+  rejection; USB disconnect/emergency lock/browser termination/workspace cleanup, startup sweep & pending reset;
   browser unavailable/launch failure paths; multi-instance restart persistence staying locked;
   secret redaction in Debug; DB/WAL plaintext scans.
 - **Frontend** (Vitest + Testing Library): validation helpers, i18n catalog parity and
@@ -275,3 +322,8 @@ runner executed from this machine).
 Test totals: **136 automated tests** (79 Rust + 57 frontend). Browser-driven visual passes used
 `docs/VISUAL_REVIEW.md`'s Playwright sessions against the dev server; they are UX evidence, not a
 substitute for the automated suites above.
+
+## Portable Firefox verification results (executed 2026-12-27)
+
+Results are recorded here after the verification run; until this section is filled in, treat the
+portable Firefox runtime and cross-computer behavior as unverified.

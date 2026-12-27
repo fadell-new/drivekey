@@ -48,4 +48,15 @@ describe('i18n catalogs', () => {
       expect(/[\u0E00-\u0E7F]/.test(th[key]), `expected Thai script for ${key}`).toBe(true);
     }
   });
+
+  it('describes the Firefox Portable-first dedicated browser honestly', () => {
+    for (const catalog of [en, th]) {
+      expect(catalog['add.auth.browser_session.panelBody']).toContain('Firefox Portable');
+      expect(catalog['add.auth.browser_session.point3']).toMatch(/provider|ผู้ให้บริการ/);
+      expect(catalog['errors.browser_unavailable']).toContain('Firefox Portable');
+      expect(catalog['errors.recovery_required']).toMatch(/different browser|เบราว์เซอร์อื่น|ต่างเบราว์เซอร์/);
+      expect(catalog['dashboard.attention.browser']).toContain('Firefox Portable');
+      expect(catalog['security.browser.missing']).toContain('Firefox Portable');
+    }
+  });
 });
