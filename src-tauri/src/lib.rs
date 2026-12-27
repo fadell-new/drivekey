@@ -112,17 +112,13 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 let state = app_handle.state::<AppState>();
                 // Always zeroize the Vault key, drop pending authentication and clear any
-                // clipboard secret USB KEY copied. Workspaces for websites with
-                // `clear_workspace_on_exit` (default on) are removed; startup sweeps the rest.
+                // clipboard secret USB KEY copied. Tracked dedicated browser processes are
+                // terminated before workspaces for websites with `clear_workspace_on_exit`
+                // (default on) are removed; startup sweeps the rest and checkpoints the WAL.
                 state.vault.lock();
                 state.clear_pending_auth();
                 state.clear_sensitive_runtime();
-                tauri::async_runtime::block_on(async {
-                    authentication_manager::cleanup_workspaces_on_exit(&state).await;
-                    let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-                        .execute(&state.pool)
-                        .await;
-                });
+                tauri::async_runtime::block_on(authentication_manager::cleanup_on_exit(&state));
             }
         });
 }

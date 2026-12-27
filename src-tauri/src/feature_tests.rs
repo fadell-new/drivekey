@@ -2287,6 +2287,54 @@ async fn clearing_workspaces_removes_files_resets_pending_and_exit_cleanup_appli
     );
 }
 
+#[tokio::test]
+async fn exit_cleanup_terminates_tracked_browsers_before_clearing_workspaces() {
+    let h = harness().await;
+    init_unlocked(&h).await;
+    let detail = create_website(
+        &h.state,
+        create_input(
+            "Exit Kill",
+            "https://exit-kill.example.com/",
+            AuthenticationType::BrowserSession,
+            None,
+        ),
+    )
+    .await
+    .unwrap();
+    let account_id = detail.accounts[0].id.clone();
+    let workspace = h.state.workspace_path(&account_id).unwrap();
+    begin_website_authentication(
+        &h.state,
+        AccountIdInput {
+            account_id: account_id.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    write_file(
+        &workspace.join("cookies.sqlite"),
+        b"SQLite format 3\0session=EXIT",
+    );
+    write_file(&workspace.join("prefs.js"), b"// prefs");
+
+    // Mirror the RunEvent::Exit sequence: zeroize + clear runtime state, then terminate/cleanup.
+    h.state.vault.lock();
+    h.state.clear_pending_auth();
+    crate::authentication_manager::cleanup_on_exit(&h.state).await;
+
+    assert_eq!(
+        h.browser.terminated(),
+        vec![4243],
+        "exit cleanup must terminate tracked dedicated browsers"
+    );
+    assert!(
+        !workspace.exists(),
+        "default clear_workspace_on_exit removes the workspace"
+    );
+    assert!(!h.state.has_pending_auth(&account_id));
+}
+
 // ---------------------------------------------------------------------------
 // Misc invariants
 // ---------------------------------------------------------------------------

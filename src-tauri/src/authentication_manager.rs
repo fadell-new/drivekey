@@ -884,3 +884,14 @@ pub async fn cleanup_workspaces_on_exit(state: &AppState) {
         }
     }
 }
+
+/// Normal application exit cleanup: terminate tracked dedicated browser processes first so their
+/// profile handles are released, remove workspaces whose website opted into
+/// `clear_workspace_on_exit`, then checkpoint the SQLite WAL. The caller zeroizes the Vault key.
+pub async fn cleanup_on_exit(state: &AppState) {
+    state.kill_browsers();
+    cleanup_workspaces_on_exit(state).await;
+    let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&state.pool)
+        .await;
+}
